@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -14,10 +15,16 @@ from urllib.parse import urlsplit
 import uuid
 
 from storage.history_manager import SYNC_WINDOW
-from syncing.drive import DriveConflictError, DriveSnapshot, GoogleDriveTransport
+from syncing.drive import DriveError, DriveNotFoundError, GoogleDriveTransport
+from syncing.versions import (
+    Version, common_ancestor, find_heads, outdated_versions,
+)
 
+_log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+# Drive stores at most 30 private properties per file, one per parent here.
+_MAX_MERGED_HEADS = 10
 SECTIONS = frozenset({"bookmarks", "settings", "devices", "history", "extensions"})
 _SAFE_URL_SCHEMES = frozenset({"http", "https", "ftp", "file"})
 
@@ -42,6 +49,13 @@ class SyncOutcome:
     sections: frozenset[str] = SECTIONS
 
 
+@dataclass(frozen=True)
+class RemoteState:
+    document: dict[str, Any]
+    head_ids: tuple[str, ...]
+    versions: tuple[Version, ...]
+
+
 def empty_document() -> dict[str, Any]:
     return {
         "schema": SCHEMA_VERSION,
@@ -51,6 +65,8 @@ def empty_document() -> dict[str, Any]:
         "devices": {},
         "history": [],
         "extensions": {},
+        # Newest write of every device that this document includes.
+        "clock": {},
     }
 
 
@@ -63,6 +79,12 @@ def validate_document(value: object) -> dict[str, Any]:
         raise SyncFormatError("Unsupported ONCA Sync document version")
     result = empty_document()
     result["updated_at"] = _number(value.get("updated_at"))
+    clock = value.get("clock", {})
+    if not isinstance(clock, dict):
+        raise SyncFormatError("Sync clock must be an object")
+    result["clock"] = {
+        device: int(_number(counter)) for device, counter in clock.items()
+    }
     for key, expected in (
         ("bookmarks", list),
         ("settings", dict),
@@ -123,8 +145,51 @@ def merge_documents(
             conflicts,
         ),
         "extensions": extensions,
+        "clock": {
+            device: max(local["clock"].get(device, 0), remote["clock"].get(device, 0))
+            for device in local["clock"] | remote["clock"]
+        },
     }
     return MergeResult(document, conflicts[0])
+
+
+def combine_versions(
+    base_value: object, older_value: object, newer_value: object,
+) -> dict[str, Any]:
+    """Merge two remote versions that were written at the same time."""
+    base = validate_document(base_value)
+    older = validate_document(older_value)
+    newer = validate_document(newer_value)
+    document = merge_documents(base, newer, older, device_id="").document
+    # Each entry below is written only by the device that owns it.
+    for section in ("devices", "extensions"):
+        document[section] = {
+            device: deepcopy(entry)
+            for device in older[section] | newer[section]
+            if (entry := _changed_entry(
+                base[section].get(device),
+                older[section].get(device),
+                newer[section].get(device),
+            )) is not None
+        }
+    return document
+
+
+def _changed_entry(base: Any, older: Any, newer: Any) -> Any:
+    return older if newer == base else newer
+
+
+def _without_superseded(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop documents whose every write is already part of another one."""
+    def is_older(first: dict[str, int], second: dict[str, int]) -> bool:
+        return bool(first) and first != second and all(
+            second.get(device, 0) >= counter for device, counter in first.items()
+        )
+
+    return [
+        document for document in documents
+        if not any(is_older(document["clock"], other["clock"]) for other in documents)
+    ]
 
 
 def _three_way(base: Any, local: Any, remote: Any, conflicts: list[int]) -> Any:
@@ -437,10 +502,7 @@ class SyncStateStore:
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
         except OSError:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+            Path(temporary).unlink(missing_ok=True)
             raise
 
     def forget_section(self, section: str) -> None:
@@ -450,6 +512,22 @@ class SyncStateStore:
         if isinstance(known, list) and section in known:
             state["base_sections"] = [name for name in known if name != section]
             self.save(state)
+
+    def next_write(self, seen: int) -> int:
+        """Return a write number above *seen* and every number used before.
+
+        It is stored before the upload: a write that Drive does not list yet, or
+        a system clock that was set back, must never lead to a repeated number.
+        """
+        state = self.load()
+        number = max(
+            time.time_ns() // 1_000_000,
+            seen + 1,
+            int(_number(state.get("last_write"))) + 1,
+        )
+        state["last_write"] = number
+        self.save(state)
+        return number
 
     def device_id(self) -> str:
         state = self.load()
@@ -470,39 +548,64 @@ class SyncEngine:
     def sync(
         self,
         local_document: dict[str, Any],
-        retries: int = 2,
         sections: frozenset[str] = SECTIONS,
     ) -> SyncOutcome:
-        """Merge *sections* with the remote file; other sections stay untouched.
+        """Merge *sections* with the cloud; other sections stay untouched.
 
         The caller must apply the outcome locally and then call :meth:`commit`.
         """
         device_id = self.state.device_id()
         state = self.state.load()
+        remote = self._load_remote()
+        base = self._trusted_base(state, remote.document, device_id)
+        local = dict(local_document)
+        for section in SECTIONS - sections:
+            local[section] = base[section] = remote.document[section]
+        merged = merge_documents(base, local, remote.document, device_id)
+        clock = merged.document["clock"]
+        clock[device_id] = self.state.next_write(clock.get(device_id, 0))
+        file_id = self.transport.create(merged.document, remote.head_ids)
+        self._prune(remote.versions)
+        return SyncOutcome(
+            merged.document, merged.conflict_count, file_id, time.time(),
+            base, sections,
+        )
 
-        for attempt in range(max(0, retries) + 1):
-            snapshot = self.transport.load()
-            remote = validate_document(snapshot.document if snapshot else None)
-            base = self._trusted_base(state, snapshot)
-            local = dict(local_document)
-            for section in SECTIONS - sections:
-                local[section] = base[section] = remote[section]
-            merged = merge_documents(base, local, remote, device_id)
+    def _load_remote(self) -> RemoteState:
+        """Read the cloud state, merging versions written at the same time."""
+        versions = tuple(self.transport.list_versions())
+        heads = find_heads(versions)[:_MAX_MERGED_HEADS]
+        documents = _without_superseded([
+            document for head in heads
+            if (document := self._read_version(head)) is not None
+        ])
+        combined = documents[0] if documents else empty_document()
+        if len(documents) > 1:
+            ancestor = common_ancestor(versions, heads)
+            base = self._read_version(ancestor) if ancestor else None
+            for document in documents[1:]:
+                combined = combine_versions(base, combined, document)
+        return RemoteState(
+            combined, tuple(head.file_id for head in heads), versions,
+        )
+
+    def _read_version(self, version: Version) -> dict[str, Any] | None:
+        try:
+            return validate_document(self.transport.read(version.file_id))
+        except DriveNotFoundError:
+            # Another device removed this outdated version after it was listed.
+            return None
+
+    def _prune(self, versions: tuple[Version, ...]) -> None:
+        """Remove old versions; the sync itself is already complete."""
+        for file_id in outdated_versions(versions):
             try:
-                file_id = self.transport.save(
-                    merged.document,
-                    snapshot.file_id if snapshot else "",
-                    snapshot.etag if snapshot else "",
-                )
-            except DriveConflictError:
-                if attempt >= retries:
-                    raise
+                self.transport.delete(file_id)
+            except DriveNotFoundError:
                 continue
-            return SyncOutcome(
-                merged.document, merged.conflict_count, file_id, time.time(),
-                base, sections,
-            )
-        raise DriveConflictError("Remote sync data kept changing")
+            except DriveError as exc:
+                _log.warning("Could not remove an old sync version: %s", exc)
+                return
 
     def commit(self, outcome: SyncOutcome) -> None:
         """Remember an outcome as the merge base once it is applied locally.
@@ -515,28 +618,30 @@ class SyncEngine:
         for section in outcome.sections:
             base[section] = outcome.document[section]
         state.update({
-            "remote_file_id": outcome.file_id,
             "last_sync_at": outcome.completed_at,
             "base": base,
             "base_sections": sorted(outcome.sections),
+            "base_version": outcome.document["clock"][self.state.device_id()],
         })
         self.state.save(state)
 
     @staticmethod
     def _trusted_base(
-        state: dict[str, Any], snapshot: DriveSnapshot | None,
+        state: dict[str, Any], remote: dict[str, Any], device_id: str,
     ) -> dict[str, Any]:
-        """Return the stored base only where it describes this remote file.
+        """Return the stored base only where the cloud was built on it.
 
-        Another account, a recreated file or a section that was switched off has
-        no common ancestor, so it starts empty and both sides are combined.
+        Another account, erased cloud data, a write that Drive does not list yet
+        or a section that was switched off has no common ancestor here, so it
+        starts empty and both sides are combined.
         """
         base = empty_document()
         stored = state.get("base")
         sections = state.get("base_sections")
+        version = state.get("base_version")
         if (
-            snapshot is None
-            or snapshot.file_id != state.get("remote_file_id")
+            not isinstance(version, int)
+            or remote["clock"].get(device_id, 0) < version
             or not isinstance(stored, dict)
             or not isinstance(sections, list)
         ):

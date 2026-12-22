@@ -27,8 +27,24 @@ loopback port, and a cryptographically random `state` value.
 - Extension identifiers, versions, and enabled states. Extension code is never
   uploaded and remote extensions are never installed automatically.
 
-The remote document is bounded to 8 MB. Updates use Drive ETags so a concurrent
-device update causes a reload and merge instead of a blind overwrite.
+Each remote document is bounded to 8 MB.
+
+## Simultaneous syncs
+
+Drive API v3 has no ETags or conditional updates, so ONCA never overwrites a
+sync file. Every sync creates a new `axiom-sync-v2.json` whose private
+`appProperties` name the versions it was built from:
+
+- if two devices sync at the same moment, both versions stay in Drive and the
+  next sync on any device merges them against their common ancestor;
+- if that ancestor is gone, both versions are combined and nothing is deleted;
+- every document carries a clock with the newest write number of each device,
+  which tells whether the cloud already includes what this device sent; numbers
+  are stored before the upload and never repeat, even if the system clock is
+  set back;
+- superseded versions are deleted 15 minutes after a newer one appears.
+
+A single `axiom-sync-v1.json` from an earlier build is read as the first version.
 
 ## Conflict policy
 
@@ -43,10 +59,11 @@ three-way merge:
 - open tabs and extension metadata remain grouped by device.
 
 The base snapshot is saved only after a result has been applied locally. It is
-used only for the same Drive file and only for sections that took part in the
-previous sync. After an account change, a missing remote file or a newly
-enabled section, or when the local bookmarks file was damaged, both sides are combined, so nothing is deleted. A section that
-is switched off is neither uploaded nor changed in the cloud.
+used only if the cloud already includes that result and only for sections that
+took part in the previous sync. After an account change, erased cloud data or a
+newly enabled section, or when the local bookmarks file was damaged, both sides
+are combined, so nothing is deleted. A section that is switched off is neither
+uploaded nor changed in the cloud.
 
 History sync exchanges the newest 5,000 visits. Older visits stay on the device
 and are never treated as deletions.

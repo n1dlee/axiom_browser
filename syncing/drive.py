@@ -1,8 +1,8 @@
-"""Minimal Google Drive appDataFolder transport for one ONCA sync document."""
+"""Minimal Google Drive appDataFolder transport for ONCA sync versions."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from datetime import datetime
 import json
 import secrets
 from typing import Any
@@ -11,11 +11,15 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from syncing.oauth import GoogleOAuthClient, OAuthError
+from syncing.versions import Version
 
 
 API_ROOT = "https://www.googleapis.com/drive/v3"
 UPLOAD_ROOT = "https://www.googleapis.com/upload/drive/v3"
-SYNC_FILENAME = "axiom-sync-v1.json"
+SYNC_FILENAME = "axiom-sync-v2.json"
+# The single file earlier builds overwrote in place; it is read as a first version.
+LEGACY_FILENAME = "axiom-sync-v1.json"
+_PARENT_PROPERTY = "parent"
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 
 
@@ -23,16 +27,23 @@ class DriveError(RuntimeError):
     pass
 
 
-class DriveConflictError(DriveError):
+class DriveNotFoundError(DriveError):
     pass
 
 
-@dataclass(frozen=True)
-class DriveSnapshot:
-    file_id: str
-    document: dict[str, Any]
-    etag: str = ""
-    modified_time: str = ""
+def _parse_version(item: object) -> Version:
+    try:
+        properties = item.get("appProperties", {})
+        return Version(
+            file_id=item["id"],
+            created_at=datetime.fromisoformat(item["createdTime"]).timestamp(),
+            parents=tuple(
+                value for name, value in sorted(properties.items())
+                if name.startswith(_PARENT_PROPERTY)
+            ),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise DriveError("Google Drive returned a malformed file entry") from exc
 
 
 class GoogleDriveTransport:
@@ -40,27 +51,35 @@ class GoogleDriveTransport:
         self.oauth = oauth
         self._opener = opener
 
-    def load(self) -> DriveSnapshot | None:
-        query = urlencode({
-            "spaces": "appDataFolder",
-            "q": f"name = '{SYNC_FILENAME}' and trashed = false",
-            "fields": "files(id,name,modifiedTime)",
-            "orderBy": "modifiedTime desc",
-            "pageSize": "10",
-        })
-        listing, _headers = self._json_request("GET", f"{API_ROOT}/files?{query}")
-        files = listing.get("files", [])
-        if not isinstance(files, list):
-            raise DriveError("Google Drive returned a malformed file list")
-        candidate = next(
-            (item for item in files if isinstance(item, dict) and isinstance(item.get("id"), str)),
-            None,
-        )
-        if candidate is None:
-            return None
-        file_id = candidate["id"]
+    def list_versions(self) -> list[Version]:
+        versions: list[Version] = []
+        page_token = ""
+        while True:
+            parameters = {
+                "spaces": "appDataFolder",
+                "q": (
+                    f"(name = '{SYNC_FILENAME}' or name = '{LEGACY_FILENAME}')"
+                    " and trashed = false"
+                ),
+                "fields": "nextPageToken,files(id,createdTime,appProperties)",
+                "pageSize": "1000",
+            }
+            if page_token:
+                parameters["pageToken"] = page_token
+            listing, _headers = self._json_request(
+                "GET", f"{API_ROOT}/files?{urlencode(parameters)}",
+            )
+            files = listing.get("files", [])
+            if not isinstance(files, list):
+                raise DriveError("Google Drive returned a malformed file list")
+            versions.extend(_parse_version(item) for item in files)
+            page_token = listing.get("nextPageToken", "")
+            if not page_token:
+                return versions
+
+    def read(self, file_id: str) -> dict[str, Any]:
         request = Request(f"{API_ROOT}/files/{file_id}?alt=media", method="GET")
-        body, headers = self._raw_request(request)
+        body, _headers = self._raw_request(request)
         if len(body) > MAX_DOCUMENT_BYTES:
             raise DriveError("Remote ONCA Sync document is too large")
         try:
@@ -69,42 +88,24 @@ class GoogleDriveTransport:
             raise DriveError("Remote ONCA Sync document is corrupted") from exc
         if not isinstance(document, dict):
             raise DriveError("Remote ONCA Sync document must be an object")
-        return DriveSnapshot(
-            file_id=file_id,
-            document=document,
-            etag=headers.get("ETag", headers.get("Etag", "")),
-            modified_time=str(candidate.get("modifiedTime", "")),
-        )
+        return document
 
-    def save(
-        self,
-        document: dict[str, Any],
-        file_id: str = "",
-        etag: str = "",
-    ) -> str:
+    def create(self, document: dict[str, Any], parents: tuple[str, ...] = ()) -> str:
+        """Store *document* as a new version; existing files are never changed."""
         payload = json.dumps(
             document, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
         ).encode("utf-8")
         if len(payload) > MAX_DOCUMENT_BYTES:
             raise DriveError("ONCA Sync data exceeds the 8 MB safety limit")
-        if file_id:
-            headers = {"Content-Type": "application/json; charset=utf-8"}
-            if etag:
-                headers["If-Match"] = etag
-            value, _ = self._json_request(
-                "PATCH",
-                f"{UPLOAD_ROOT}/files/{file_id}?uploadType=media&fields=id",
-                payload,
-                headers,
-            )
-            returned_id = value.get("id", file_id)
-            return returned_id if isinstance(returned_id, str) else file_id
-
         boundary = "axiom_" + secrets.token_hex(16)
         metadata = json.dumps({
             "name": SYNC_FILENAME,
             "parents": ["appDataFolder"],
             "mimeType": "application/json",
+            "appProperties": {
+                f"{_PARENT_PROPERTY}{index}": parent
+                for index, parent in enumerate(parents)
+            },
         }, separators=(",", ":")).encode("utf-8")
         body = (
             f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
@@ -125,8 +126,6 @@ class GoogleDriveTransport:
         return returned_id
 
     def delete(self, file_id: str) -> None:
-        if not file_id:
-            return
         request = Request(f"{API_ROOT}/files/{file_id}", method="DELETE")
         self._raw_request(request)
 
@@ -183,8 +182,8 @@ class GoogleDriveTransport:
 
     @staticmethod
     def _raise_http(exc: HTTPError) -> None:
-        if exc.code == 412:
-            raise DriveConflictError("Remote sync data changed during this sync") from exc
+        if exc.code == 404:
+            raise DriveNotFoundError("The Google Drive sync file no longer exists") from exc
         detail = ""
         try:
             body = exc.read(4096)

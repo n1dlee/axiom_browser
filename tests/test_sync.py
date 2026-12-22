@@ -13,11 +13,12 @@ from syncing.controller import LocalSyncAdapter, SyncController
 from syncing.engine import (
     SyncEngine, SyncStateStore, empty_document, merge_documents,
 )
-from syncing.drive import GoogleDriveTransport
+from syncing.drive import DriveError, DriveNotFoundError
 from syncing.models import GoogleAccount, OAuthClientConfig, OAuthTokens
 from syncing.oauth import GoogleOAuthClient, OAuthError, OAuthVault, load_desktop_client_config
 from system.secure_store import SecureJsonStore
 from system.settings_manager import SettingsManager
+from tests.fake_drive import FakeTransport
 
 
 def test_secure_store_roundtrip_does_not_leave_token_in_plaintext(tmp_path) -> None:
@@ -141,27 +142,9 @@ def test_sync_merge_propagates_history_deletion_from_one_device() -> None:
     assert result.document["history"] == []
 
 
-class _FakeTransport:
-    def __init__(self, file_id="created-id"):
-        self.file_id = file_id
-        self.document = None
-        self.saved = []
-
-    def load(self):
-        if self.document is None:
-            return None
-        from syncing.drive import DriveSnapshot
-        return DriveSnapshot(self.file_id, self.document, "etag")
-
-    def save(self, document, file_id="", etag=""):
-        self.saved.append((document, file_id, etag))
-        self.document = document
-        return file_id or self.file_id
-
-
 def test_sync_engine_persists_base_and_device_identity(tmp_path) -> None:
     state = SyncStateStore(tmp_path / "sync-state.json")
-    transport = _FakeTransport()
+    transport = FakeTransport()
     engine = SyncEngine(state, transport)
     local = _document(
         bookmarks=[{"type": "url", "url": "https://example.com", "title": "Example"}]
@@ -172,7 +155,7 @@ def test_sync_engine_persists_base_and_device_identity(tmp_path) -> None:
     engine.commit(outcome)
 
     saved = state.load()
-    assert outcome.file_id == "created-id"
+    assert outcome.file_id in transport.drive.files
     assert saved["device_id"] == state.device_id()
     assert saved["base"]["bookmarks"][0]["url"] == "https://example.com"
 
@@ -228,11 +211,11 @@ class _Device:
 
 
 def test_switching_to_an_account_without_data_keeps_local_bookmarks(tmp_path) -> None:
-    device = _Device(tmp_path / "pc", _FakeTransport("first-account"))
+    device = _Device(tmp_path / "pc", FakeTransport())
     device.bookmarks.add("https://mine.example", "Mine")
     device.sync()
 
-    device.engine.transport = _FakeTransport("second-account")
+    device.engine.transport = FakeTransport()
     outcome = device.sync()
 
     assert _urls(outcome.document) == {"https://mine.example"}
@@ -240,12 +223,12 @@ def test_switching_to_an_account_without_data_keeps_local_bookmarks(tmp_path) ->
 
 
 def test_switching_to_an_account_with_other_data_combines_both(tmp_path) -> None:
-    device = _Device(tmp_path / "pc", _FakeTransport("first-account"))
+    device = _Device(tmp_path / "pc", FakeTransport())
     device.bookmarks.add("https://mine.example", "Mine")
     device.sync()
 
-    other = _FakeTransport("second-account")
-    other.document = _document(bookmarks=[_bookmark("other")])
+    other = FakeTransport()
+    other.write_from_other_device(_document(bookmarks=[_bookmark("other")]))
     device.engine.transport = other
     device.sync()
 
@@ -253,7 +236,7 @@ def test_switching_to_an_account_with_other_data_combines_both(tmp_path) -> None
 
 
 def test_enabling_a_section_later_does_not_erase_it_from_the_cloud(tmp_path) -> None:
-    transport = _FakeTransport()
+    transport = FakeTransport()
     first = _Device(tmp_path / "first", transport)
     first.bookmarks.add("https://mine.example", "Mine")
     first.sync()
@@ -271,19 +254,19 @@ def test_enabling_a_section_later_does_not_erase_it_from_the_cloud(tmp_path) -> 
 
 
 def test_disabled_section_is_not_uploaded_to_another_account(tmp_path) -> None:
-    device = _Device(tmp_path / "pc", _FakeTransport("first-account"))
+    device = _Device(tmp_path / "pc", FakeTransport())
     device.bookmarks.add("https://mine.example", "Mine")
     device.sync()
 
     device.settings.set("sync.include_bookmarks", False)
-    device.engine.transport = _FakeTransport("second-account")
+    device.engine.transport = FakeTransport()
 
     assert device.sync().document["bookmarks"] == []
     assert device.urls() == {"https://mine.example"}
 
 
 def test_deletion_still_reaches_the_other_device(tmp_path) -> None:
-    transport = _FakeTransport()
+    transport = FakeTransport()
     first = _Device(tmp_path / "first", transport)
     second = _Device(tmp_path / "second", transport)
     first.bookmarks.add("https://old.example", "Old")
@@ -298,8 +281,8 @@ def test_deletion_still_reaches_the_other_device(tmp_path) -> None:
 
 
 def test_sync_that_was_never_applied_does_not_delete_remote_data(tmp_path) -> None:
-    transport = _FakeTransport()
-    transport.document = _document(bookmarks=[_bookmark("remote")])
+    transport = FakeTransport()
+    transport.write_from_other_device(_document(bookmarks=[_bookmark("remote")]))
     device = _Device(tmp_path / "pc", transport)
     device.exchange()  # the browser is closed before the result is applied
 
@@ -309,8 +292,8 @@ def test_sync_that_was_never_applied_does_not_delete_remote_data(tmp_path) -> No
 
 
 def test_changes_made_while_syncing_survive_the_result(tmp_path) -> None:
-    transport = _FakeTransport()
-    transport.document = _document(bookmarks=[_bookmark("remote")])
+    transport = FakeTransport()
+    transport.write_from_other_device(_document(bookmarks=[_bookmark("remote")]))
     device = _Device(tmp_path / "pc", transport)
     device.bookmarks.add("https://removed.example", "Removed")
 
@@ -326,7 +309,7 @@ def test_changes_made_while_syncing_survive_the_result(tmp_path) -> None:
 
 
 def test_section_enabled_while_syncing_is_not_overwritten(tmp_path) -> None:
-    device = _Device(tmp_path / "pc", _FakeTransport(), bookmarks=False)
+    device = _Device(tmp_path / "pc", FakeTransport(), bookmarks=False)
     device.bookmarks.add("https://mine.example", "Mine")
 
     outcome, captured = device.exchange()
@@ -339,7 +322,7 @@ def test_section_enabled_while_syncing_is_not_overwritten(tmp_path) -> None:
 
 
 def test_visits_that_slide_out_of_the_window_stay_on_the_device(tmp_path) -> None:
-    device = _Device(tmp_path / "pc", _FakeTransport(), history=True)
+    device = _Device(tmp_path / "pc", FakeTransport(), history=True)
     device.visit(0, SYNC_WINDOW)
     device.sync()
 
@@ -351,14 +334,14 @@ def test_visits_that_slide_out_of_the_window_stay_on_the_device(tmp_path) -> Non
 
 
 def test_remote_deletion_does_not_drag_older_visits_with_it(tmp_path) -> None:
-    transport = _FakeTransport()
+    transport = FakeTransport()
     device = _Device(tmp_path / "pc", transport, history=True)
     device.visit(0, SYNC_WINDOW)
     device.sync()
 
-    transport.document = {
+    transport.write_from_other_device({
         **transport.document, "history": transport.document["history"][100:],
-    }
+    })
     device.visit(SYNC_WINDOW, SYNC_WINDOW + 50)
     device.sync()
 
@@ -366,7 +349,7 @@ def test_remote_deletion_does_not_drag_older_visits_with_it(tmp_path) -> None:
 
 
 def test_empty_bookmark_folder_survives_sync_until_it_is_deleted(tmp_path) -> None:
-    transport = _FakeTransport()
+    transport = FakeTransport()
     first = _Device(tmp_path / "first", transport)
     second = _Device(tmp_path / "second", transport)
     first.bookmarks.add_folder("Empty")
@@ -385,7 +368,7 @@ def test_empty_bookmark_folder_survives_sync_until_it_is_deleted(tmp_path) -> No
 
 
 def test_damaged_bookmarks_file_does_not_erase_the_cloud(tmp_path, qapp) -> None:
-    transport = _FakeTransport()
+    transport = FakeTransport()
     device = _Device(tmp_path / "pc", transport)
     device.bookmarks.add("https://mine.example", "Mine")
     device.sync()
@@ -406,55 +389,30 @@ def test_damaged_bookmarks_file_does_not_erase_the_cloud(tmp_path, qapp) -> None
     assert device.urls() == {"https://mine.example"}
 
 
-class _HttpResponse:
-    def __init__(self, body: bytes, headers: dict | None = None) -> None:
-        self._body = body
-        self.headers = headers or {}
+def test_drive_transport_creates_linked_files_in_private_appdata() -> None:
+    transport = FakeTransport()
+    first = transport.create(empty_document())
+    second = transport.create(empty_document(), (first,))
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return None
-
-    def read(self, _limit: int = -1) -> bytes:
-        return self._body
-
-
-class _StaticOAuth:
-    def access_token(self) -> str:
-        return "access-token"
-
-    def force_refresh(self) -> str:
-        return "refreshed-token"
-
-
-def test_drive_transport_uses_private_appdata_and_etag_update() -> None:
-    requests = []
-    responses = iter([
-        _HttpResponse(json.dumps({"files": [{
-            "id": "file-id", "name": "axiom-sync-v1.json",
-            "modifiedTime": "2026-08-21T00:00:00Z",
-        }]}).encode()),
-        _HttpResponse(json.dumps(empty_document()).encode(), {"ETag": '"revision"'}),
-        _HttpResponse(b'{"id":"file-id"}'),
-    ])
-
-    def opener(request, timeout=0):
-        requests.append((request, timeout))
-        return next(responses)
-
-    transport = GoogleDriveTransport(_StaticOAuth(), opener=opener)
-    snapshot = transport.load()
-    returned_id = transport.save(snapshot.document, snapshot.file_id, snapshot.etag)
-
-    assert snapshot.file_id == "file-id"
-    assert snapshot.etag == '"revision"'
-    assert returned_id == "file-id"
-    assert "spaces=appDataFolder" in requests[0][0].full_url
-    assert requests[2][0].get_method() == "PATCH"
-    assert requests[2][0].get_header("If-match") == '"revision"'
+    assert {v.file_id: v.parents for v in transport.list_versions()} == {
+        first: (), second: (first,),
+    }
+    assert transport.read(second) == empty_document()
+    requests = transport.drive.requests
+    metadata = requests[1].data.decode()
+    assert '"parents":["appDataFolder"]' in metadata
+    assert {request.get_method() for request in requests} == {"GET", "POST"}
     assert all(
         request.get_header("Authorization") == "Bearer access-token"
-        for request, _timeout in requests
+        for request in requests
     )
+
+
+def test_drive_transport_reports_missing_and_malformed_files() -> None:
+    transport = FakeTransport()
+    with pytest.raises(DriveNotFoundError):
+        transport.read("missing")
+
+    broken = transport.drive.add(b"not json")
+    with pytest.raises(DriveError, match="corrupted"):
+        transport.read(broken)
