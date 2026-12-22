@@ -22,6 +22,8 @@ wheels/
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 .pytest_cache/
+.codex-test-*/
+.tmp_*/
 .coverage
 htmlcov/
 .tox/
@@ -40,7 +42,7 @@ desktop.ini
 # ── Claude Code local settings (machine-specific) ────────────────────────────
 .claude/
 
-# ── AXIOM user data (never commit personal browsing data) ─────────────────────
+# ── ONCA user data (never commit personal browsing data) ──────────────────────
 *.db
 *.db-shm
 *.db-wal

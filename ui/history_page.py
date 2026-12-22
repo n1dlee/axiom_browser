@@ -1,5 +1,5 @@
 """
-AXIOM History Page — opens as a full browser tab at axiom://history.
+ONCA History Page — opens as a full browser tab at axiom://history.
 Displays browsing history with search, per-entry delete, and domain delete.
 """
 import time
@@ -7,24 +7,27 @@ from datetime import datetime
 from typing import Optional
 from urllib.parse import urlparse
 
-from PyQt6.QtCore import pyqtSignal, Qt, QObject
+from PyQt6.QtCore import pyqtSignal, Qt, QObject, QTimer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QLineEdit, QFrame, QMenu, QSizePolicy,
 )
 
 from storage.history_manager import HistoryManager, HistoryEntry
+from ui.brand_surface import OncaContourOverlay
 from ui.theme import (
     BG, SURFACE_0, SURFACE_1, SURFACE_2, SURFACE_3,
-    BORDER_FAINT, BORDER_MED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    ACCENT, ACCENT_BRIGHT, DANGER, FONT_FAMILY,
+    BORDER_FAINT, BORDER_MED, BORDER_STRONG,
+    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+    ACCENT, ACCENT_BRIGHT, CYAN, CYAN_DIM, DANGER, DANGER_DIM, FONT_FAMILY,
+    adapt_qss, theme_tokens, _DEFAULT_CHROME_THEME,
 )
 
 _PAGE_QSS = f"""
 QWidget#history-root {{ background: {BG}; }}
 QWidget#history-header {{
     background: {SURFACE_0};
-    border-bottom: 1px solid {BORDER_MED};
+    border-bottom: 2px solid {BORDER_MED};
 }}
 
 QLabel#page-title {{
@@ -41,7 +44,7 @@ QLabel#entry-title {{
     font-family: {FONT_FAMILY}; background: transparent;
 }}
 QLabel#entry-url {{
-    color: {ACCENT}; font-size: 11px;
+    color: {CYAN}; font-size: 11px;
     font-family: {FONT_FAMILY}; background: transparent;
 }}
 QLabel#entry-time {{
@@ -60,7 +63,7 @@ QLineEdit#search-input {{
     padding: 6px 14px; font-size: 13px;
     font-family: {FONT_FAMILY}; min-height: 32px;
 }}
-QLineEdit#search-input:focus {{ border: 1px solid {ACCENT}; }}
+QLineEdit#search-input:focus {{ border: 1px solid {CYAN}; background: {SURFACE_3}; }}
 
 /* Buttons */
 QPushButton#danger-btn {{
@@ -69,27 +72,30 @@ QPushButton#danger-btn {{
     font-size: 12px; font-family: {FONT_FAMILY};
     padding: 5px 16px; min-height: 30px;
 }}
-QPushButton#danger-btn:hover {{ background: rgba(255,59,92,0.10); }}
+QPushButton#danger-btn:hover {{ background: {DANGER_DIM}; }}
 
 /* Domain-filter chip */
 QPushButton#domain-chip {{
-    background: rgba(91,156,246,0.12); border: 1px solid {ACCENT};
-    border-radius: 14px; color: {ACCENT};
+    background: {CYAN_DIM}; border: 1px solid {CYAN};
+    border-radius: 14px; color: {CYAN};
     font-size: 11px; font-family: {FONT_FAMILY};
     padding: 3px 10px 3px 12px; min-height: 26px;
 }}
-QPushButton#domain-chip:hover {{ background: rgba(91,156,246,0.22); }}
+QPushButton#domain-chip:hover {{ background: {SURFACE_3}; }}
 
 /* Entry row */
 QWidget#entry-row {{
-    background: transparent; border-radius: 6px;
+    background: transparent; border-radius: 8px;
 }}
-QWidget#entry-row:hover {{ background: {SURFACE_2}; }}
+QWidget#entry-row:hover {{
+    background: {SURFACE_2};
+    border: 1px solid {BORDER_MED};
+}}
 
 /* Context menu */
 QMenu {{
-    background: #111120;
-    border: 1px solid rgba(255,255,255,0.12);
+    background: {SURFACE_1};
+    border: 1px solid {BORDER_MED};
     border-radius: 8px;
     padding: 4px;
     color: {TEXT_PRIMARY};
@@ -101,9 +107,9 @@ QMenu::item {{
     border-radius: 4px;
     background: transparent;
 }}
-QMenu::item:selected {{ background: #20203A; color: {ACCENT}; }}
-QMenu::item:disabled {{ color: rgba(242,242,242,0.30); }}
-QMenu::separator {{ height: 1px; background: rgba(255,255,255,0.07); margin: 3px 8px; }}
+QMenu::item:selected {{ background: {SURFACE_3}; color: {ACCENT}; }}
+QMenu::item:disabled {{ color: {TEXT_TERTIARY}; }}
+QMenu::separator {{ height: 1px; background: {BORDER_FAINT}; margin: 3px 8px; }}
 
 /* Separator */
 QFrame#entry-sep {{
@@ -111,22 +117,22 @@ QFrame#entry-sep {{
 }}
 """
 
-_MENU_QSS = """
-QMenu {
-    background: #111120;
-    border: 1px solid rgba(255,255,255,0.12);
+_MENU_QSS = f"""
+QMenu {{
+    background: {SURFACE_1};
+    border: 1px solid {BORDER_MED};
     border-radius: 8px;
     padding: 4px;
-    color: #F2F2F2;
+    color: {TEXT_PRIMARY};
     font-size: 12px;
-}
-QMenu::item {
+}}
+QMenu::item {{
     padding: 7px 22px 7px 12px;
     border-radius: 4px;
     background: transparent;
-}
-QMenu::item:selected { background: #20203A; color: #5B9CF6; }
-QMenu::separator { height: 1px; background: rgba(255,255,255,0.07); margin: 3px 8px; }
+}}
+QMenu::item:selected {{ background: {SURFACE_3}; color: {ACCENT}; }}
+QMenu::separator {{ height: 1px; background: {BORDER_FAINT}; margin: 3px 8px; }}
 """
 
 
@@ -152,7 +158,7 @@ def _fmt_date_group(ts: float) -> str:
 def _domain_from_url(url: str) -> str:
     """Extract the registrable host (netloc) from a URL, or '' on failure."""
     try:
-        return urlparse(url).netloc or ""
+        return (urlparse(url).hostname or "").lower()
     except Exception:
         return ""
 
@@ -208,7 +214,6 @@ class _EntryRow(QWidget):
 
     def _show_context_menu(self, pos) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
 
         open_act   = menu.addAction("Open")
         menu.addSeparator()
@@ -239,10 +244,18 @@ class AxiomHistoryPage(QWidget):
     def __init__(self, history_mgr: HistoryManager, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.setObjectName("history-root")
+        self._theme_name = _DEFAULT_CHROME_THEME
         self.setStyleSheet(_PAGE_QSS)
         self._history = history_mgr
         self._domain_filter: str = ""   # "" = no filter
+        # Debounce timer — delays populate() until 250 ms after the last keystroke
+        # so typing in the search box doesn't freeze the UI on every character.
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self._do_search)
         self._setup_ui()
+        self._contours = OncaContourOverlay(self)
 
     def _setup_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -308,6 +321,16 @@ class AxiomHistoryPage(QWidget):
         entries = self._load_entries(query)
         self._populate(entries)
 
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self.setStyleSheet(adapt_qss(_PAGE_QSS, theme_name))
+        tokens = theme_tokens(theme_name)
+        self._scroll.setStyleSheet(
+            f"QScrollArea {{ background: {tokens['bg']}; border: none; }}"
+        )
+        self._list_widget.setStyleSheet(f"background: {tokens['bg']};")
+        self._contours.apply_theme(theme_name)
+
     # ── Internals ───────────────────────────────────────────────────
 
     def _load_entries(self, query: str) -> list[HistoryEntry]:
@@ -315,7 +338,9 @@ class AxiomHistoryPage(QWidget):
         if query:
             entries = self._history.search(query)
         else:
-            entries = self._history.get_recent(limit=500)
+            # 100 entries keeps the first paint fast; the user can search to
+            # narrow down older items.  500 was causing 7-10 s freezes.
+            entries = self._history.get_recent(limit=100)
 
         if self._domain_filter:
             entries = [e for e in entries if self._domain_filter in _domain_from_url(e.url)]
@@ -369,8 +394,13 @@ class AxiomHistoryPage(QWidget):
             self._list_layout.insertWidget(insert_pos, sep)
             insert_pos += 1
 
-    def _on_search(self, text: str) -> None:
-        self._populate(self._load_entries(text.strip()))
+    def _on_search(self, _text: str) -> None:
+        # Restart the debounce timer on every keystroke so we only repopulate
+        # 250 ms after the user stops typing (prevents per-character UI freezes).
+        self._search_timer.start()
+
+    def _do_search(self) -> None:
+        self._populate(self._load_entries(self._search.text().strip()))
 
     def _on_clear(self) -> None:
         self._history.clear()

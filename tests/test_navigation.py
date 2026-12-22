@@ -48,6 +48,14 @@ def test_resolve_localhost_no_port(nav: NavigationManager) -> None:
     assert result.startswith("http://")
 
 
+def test_resolve_ipv4_with_port(nav: NavigationManager) -> None:
+    assert nav.resolve_input("127.0.0.1:8000") == "http://127.0.0.1:8000"
+
+
+def test_resolve_ipv6_with_port(nav: NavigationManager) -> None:
+    assert nav.resolve_input("[::1]:8000") == "http://[::1]:8000"
+
+
 def test_resolve_strips_whitespace(nav: NavigationManager) -> None:
     assert nav.resolve_input("  google.com  ") == "https://google.com"
 
@@ -58,6 +66,11 @@ def test_resolve_file_url(nav: NavigationManager) -> None:
 
 def test_resolve_ftp_url(nav: NavigationManager) -> None:
     assert nav.resolve_input("ftp://files.example.com") == "ftp://files.example.com"
+
+
+def test_active_content_scheme_is_searched_not_executed(nav: NavigationManager) -> None:
+    result = nav.resolve_input("javascript://alert(1)")
+    assert result.startswith("https://www.google.com/search?q=")
 
 
 def test_normalize_adds_https(nav: NavigationManager) -> None:
@@ -141,6 +154,20 @@ def test_invalid_set_search_url_fallback(nav: NavigationManager) -> None:
     nav.set_search_url("https://broken.example.com/")
     result = nav.resolve_input("fallback test")
     assert "google.com/search" in result
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "https://search.example/?q={}&broken={",
+        "https://search.example/?q={}&named={value}",
+        "javascript:alert('{}')",
+        "not-a-url?q={}",
+    ],
+)
+def test_malformed_or_unsafe_search_template_falls_back(template: str) -> None:
+    nav = NavigationManager(search_url=template)
+    assert "google.com/search" in nav.resolve_input("safe query")
 
 
 def test_custom_search_url_does_not_affect_domain_resolution() -> None:

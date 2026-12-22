@@ -1,5 +1,5 @@
 """
-AXIOM Downloads Page — opens as a full browser tab at axiom://downloads.
+ONCA Downloads Page — opens as a full browser tab at axiom://downloads.
 Displays download history with status indicators and file-open shortcuts.
 """
 import os
@@ -14,10 +14,12 @@ from PyQt6.QtWidgets import (
 )
 
 from storage.downloads_manager import DownloadsManager, DownloadEntry, DownloadStatus
+from ui.brand_surface import OncaContourOverlay
 from ui.theme import (
     BG, SURFACE_0, SURFACE_1, SURFACE_2,
     BORDER_FAINT, BORDER_MED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    ACCENT, ACCENT_BRIGHT, DANGER, SUCCESS, FONT_FAMILY,
+    ACCENT, ACCENT_BRIGHT, DANGER, DANGER_DIM, SUCCESS, FONT_FAMILY,
+    adapt_qss, theme_tokens, _DEFAULT_CHROME_THEME,
 )
 
 _STATUS_COLORS = {
@@ -67,7 +69,7 @@ QPushButton#danger-btn {{
     font-size: 12px; font-family: {FONT_FAMILY};
     padding: 5px 16px; min-height: 30px;
 }}
-QPushButton#danger-btn:hover {{ background: rgba(255,59,92,0.10); }}
+QPushButton#danger-btn:hover {{ background: {DANGER_DIM}; }}
 QPushButton#open-btn {{
     background: {SURFACE_2}; border: 1px solid {BORDER_MED};
     border-radius: 5px; color: {TEXT_SECONDARY};
@@ -201,9 +203,11 @@ class AxiomDownloadsPage(QWidget):
     def __init__(self, downloads_mgr: DownloadsManager, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.setObjectName("downloads-root")
+        self._theme_name = _DEFAULT_CHROME_THEME
         self.setStyleSheet(_PAGE_QSS)
         self._downloads = downloads_mgr
         self._setup_ui()
+        self._contours = OncaContourOverlay(self)
 
     def _setup_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -252,6 +256,16 @@ class AxiomDownloadsPage(QWidget):
         entries = self._downloads.get_all()
         self._populate(entries)
 
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self.setStyleSheet(adapt_qss(_PAGE_QSS, theme_name))
+        tokens = theme_tokens(theme_name)
+        self._scroll.setStyleSheet(
+            f"QScrollArea {{ background: {tokens['bg']}; border: none; }}"
+        )
+        self._list_widget.setStyleSheet(f"background: {tokens['bg']};")
+        self._contours.apply_theme(theme_name)
+
     # ── Internals ───────────────────────────────────────────────────
 
     def _populate(self, entries: list[DownloadEntry]) -> None:
@@ -278,8 +292,5 @@ class AxiomDownloadsPage(QWidget):
                 self._list_layout.insertWidget(i * 2 + 1, sep)
 
     def _on_clear(self) -> None:
-        # DownloadsManager doesn't have a clear() yet — add inline
-        if self._downloads._conn:
-            self._downloads._conn.execute("DELETE FROM downloads")
-            self._downloads._conn.commit()
+        self._downloads.clear()
         self._populate([])

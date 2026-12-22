@@ -1,8 +1,25 @@
+import os
 import sqlite3
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
+
+
+def unique_download_name(
+    directory: str, filename: str, in_progress: Collection[str] = (),
+) -> str:
+    """Return *filename*, numbered if needed so that it replaces no other file."""
+    stem, extension = os.path.splitext(filename)
+    candidate = filename
+    number = 0
+    while True:
+        path = os.path.join(directory, candidate)
+        if not os.path.lexists(path) and path not in in_progress:
+            return candidate
+        number += 1
+        candidate = f"{stem} ({number}){extension}"
 
 
 class DownloadStatus(Enum):
@@ -106,6 +123,12 @@ class DownloadsManager:
             )
             for r in cur
         ]
+
+    def clear(self) -> None:
+        """Remove all persisted download-history rows."""
+        assert self._conn is not None
+        self._conn.execute("DELETE FROM downloads")
+        self._conn.commit()
 
     def close(self) -> None:
         if self._conn:

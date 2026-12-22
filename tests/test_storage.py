@@ -70,6 +70,17 @@ def test_history_search_no_results(history: HistoryManager) -> None:
     assert history.search("zzznomatch") == []
 
 
+def test_history_suggest_is_recent_and_bounded(history: HistoryManager) -> None:
+    for index in range(5):
+        history.add_entry(f"https://example.com/{index}", f"Example {index}")
+        time.sleep(0.01)
+
+    results = history.suggest("example", limit=2)
+
+    assert [entry.title for entry in results] == ["Example 4", "Example 3"]
+    assert history.suggest("example", limit=0) == []
+
+
 def test_history_clear(history: HistoryManager) -> None:
     history.add_entry("https://example.com", "Example")
     history.clear()
@@ -83,6 +94,36 @@ def test_history_entry_fields(history: HistoryManager) -> None:
     assert entry.title == "My Title"
     assert entry.timestamp > 0
     assert isinstance(entry.id, int)
+
+
+def test_history_sync_reconcile_deletes_only_previously_synced_rows(
+    history: HistoryManager,
+) -> None:
+    history.add_entry("https://synced.example", "Synced")
+    history.add_entry("https://local-only.example", "Local only")
+    entries = history.get_recent(10)
+    synced = next(entry for entry in entries if entry.url == "https://synced.example")
+    previous = [{
+        "url": synced.url, "title": synced.title, "timestamp": synced.timestamp,
+    }]
+
+    changed = history.reconcile_sync_data([], previous)
+
+    assert changed == 1
+    assert [entry.url for entry in history.get_recent(10)] == [
+        "https://local-only.example",
+    ]
+
+
+def test_history_delete_by_domain_ignores_path_and_query(history: HistoryManager) -> None:
+    history.add_entry("https://github.com/openai", "GitHub")
+    history.add_entry("https://gist.github.com/openai", "Gist")
+    history.add_entry("https://safe.example/?next=github.com", "Safe")
+
+    assert history.delete_by_domain("github.com") == 2
+    assert [entry.url for entry in history.get_recent()] == [
+        "https://safe.example/?next=github.com"
+    ]
 
 
 # ── DownloadsManager ──────────────────────────────────────────────────────────
@@ -153,6 +194,13 @@ def test_downloads_entry_fields(downloads: DownloadsManager) -> None:
     assert entry.timestamp > 0
 
 
+def test_downloads_clear(downloads: DownloadsManager) -> None:
+    downloads.add_download("a.zip", "https://x.com/a")
+    downloads.add_download("b.zip", "https://x.com/b")
+    downloads.clear()
+    assert downloads.get_all() == []
+
+
 # ── SessionManager ────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -209,3 +257,25 @@ def test_session_overwrite(session: SessionManager) -> None:
     restored = session.restore_session()
     assert restored is not None
     assert restored[0].url == "https://new.com"
+
+
+def test_session_supports_bare_filename(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    manager = SessionManager(session_path="session.json")
+    manager.save_session([TabSession("https://example.com", "Example", True)])
+    assert manager.restore_session() == [
+        TabSession("https://example.com", "Example", True)
+    ]
+
+
+def test_session_restore_skips_invalid_field_types(tmp_path) -> None:
+    path = tmp_path / "session.json"
+    path.write_text(
+        '{"version": 1, "tabs": ['
+        '{"url": ["bad"], "title": 123, "is_active": "yes"},'
+        '{"url": " https://example.com ", "title": 123, "is_active": "yes"}'
+        ']}',
+        encoding="utf-8",
+    )
+    restored = SessionManager(str(path)).restore_session()
+    assert restored == [TabSession("https://example.com", "", False)]

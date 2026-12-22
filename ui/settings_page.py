@@ -1,6 +1,6 @@
 """
-AXIOM Settings Page — opens as a full browser tab at axiom://settings.
-Styled like Chrome's settings but in AXIOM dark-blue theme.
+ONCA Settings Page — opens as a full browser tab at the stable axiom://settings URL.
+Styled as a graphite ONCA surface with restrained oxblood detail.
 """
 from typing import Optional
 
@@ -13,12 +13,19 @@ from PyQt6.QtWidgets import (
 
 from core.adblock import AdBlockInterceptor
 from storage.bookmarks_manager import BookmarksManager, Bookmark
+from storage.history_manager import HistoryManager
+from syncing.controller import SyncController
 from system.settings_manager import SettingsManager
+from system.version import ONCA_VERSION
+from ui.brand_surface import OncaContourOverlay
 from ui.newtab_page import PRESET_THEMES
+from ui.sync_section import AxiomSyncSection
 from ui.theme import (
     BG, SURFACE_0, SURFACE_1, SURFACE_2, SURFACE_3,
-    BORDER_FAINT, BORDER_MED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    ACCENT, ACCENT_BRIGHT, DANGER, SUCCESS, FONT_FAMILY,
+    BORDER_FAINT, BORDER_MED, BORDER_STRONG,
+    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+    ACCENT, ACCENT_BRIGHT, CYAN, CYAN_DIM, DANGER, DANGER_DIM, SUCCESS, FONT_FAMILY,
+    CHROME_THEMES, adapt_qss, theme_tokens, _DEFAULT_CHROME_THEME,
 )
 
 # ---------------------------------------------------------------------------
@@ -30,15 +37,15 @@ QWidget#settings-nav  {{ background: {SURFACE_0}; border-right: 1px solid {BORDE
 
 /* Nav buttons */
 QPushButton#nav-item {{
-    background: transparent; border: none; border-radius: 6px;
+    background: transparent; border: none; border-radius: 8px;
     color: {TEXT_SECONDARY}; font-size: 13px; font-family: {FONT_FAMILY};
     text-align: left; padding: 0 16px;
-    min-height: 36px; max-height: 36px;
+    min-height: 38px; max-height: 38px;
 }}
-QPushButton#nav-item:hover  {{ background: {SURFACE_2}; color: {TEXT_PRIMARY}; }}
+QPushButton#nav-item:hover  {{ background: {SURFACE_3}; color: {TEXT_PRIMARY}; }}
 QPushButton#nav-item[active=true] {{
-    background: {SURFACE_2}; color: {ACCENT};
-    border-left: 2px solid {ACCENT};
+    background: {SURFACE_3}; color: {TEXT_PRIMARY};
+    border-left: 3px solid {CYAN};
 }}
 
 /* Section headings */
@@ -55,7 +62,7 @@ QLabel#subsection-heading {{
 
 /* Cards */
 QWidget#card {{
-    background: {SURFACE_1}; border-radius: 8px;
+    background: {SURFACE_1}; border-radius: 12px;
     border: 1px solid {BORDER_MED};
 }}
 
@@ -80,23 +87,25 @@ QLabel#stat-desc {{
 /* Inputs */
 QLineEdit#setting-input {{
     background: {SURFACE_2}; border: 1px solid {BORDER_MED};
-    border-radius: 6px; color: {TEXT_PRIMARY};
-    padding: 4px 10px; font-size: 12px;
-    font-family: {FONT_FAMILY}; min-height: 28px;
+    border-radius: 8px; color: {TEXT_PRIMARY};
+    padding: 4px 12px; font-size: 12px;
+    font-family: {FONT_FAMILY}; min-height: 30px;
 }}
-QLineEdit#setting-input:focus {{ border: 1px solid {ACCENT}; }}
+QLineEdit#setting-input:focus {{ border: 1px solid {CYAN}; background: {SURFACE_3}; }}
 
 /* Combo */
 QComboBox#setting-combo {{
     background: {SURFACE_2}; border: 1px solid {BORDER_MED};
-    border-radius: 6px; color: {TEXT_PRIMARY};
-    padding: 4px 10px; font-size: 12px;
-    font-family: {FONT_FAMILY}; min-height: 28px; min-width: 180px;
+    border-radius: 8px; color: {TEXT_PRIMARY};
+    padding: 4px 12px; font-size: 12px;
+    font-family: {FONT_FAMILY}; min-height: 30px; min-width: 180px;
 }}
+QComboBox#setting-combo:focus {{ border: 1px solid {CYAN}; }}
 QComboBox#setting-combo::drop-down {{ border: none; }}
 QComboBox QAbstractItemView {{
-    background: {SURFACE_1}; border: 1px solid {BORDER_MED};
+    background: {SURFACE_1}; border: 1px solid {BORDER_STRONG};
     color: {TEXT_PRIMARY}; selection-background-color: {SURFACE_3};
+    selection-color: {TEXT_PRIMARY};
 }}
 
 /* Checkboxes */
@@ -105,10 +114,10 @@ QCheckBox {{
     font-family: {FONT_FAMILY}; background: transparent;
 }}
 QCheckBox::indicator {{
-    width: 16px; height: 16px; border-radius: 4px;
-    border: 1px solid {BORDER_MED}; background: {SURFACE_2};
+    width: 16px; height: 16px; border-radius: 5px;
+    border: 1px solid {BORDER_STRONG}; background: {SURFACE_2};
 }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border: 1px solid {ACCENT}; }}
+QCheckBox::indicator:checked {{ background: {CYAN}; border: 1px solid {CYAN}; }}
 
 /* Action buttons */
 QPushButton#action-btn {{
@@ -117,7 +126,7 @@ QPushButton#action-btn {{
     font-size: 12px; font-family: {FONT_FAMILY};
     padding: 5px 14px; min-height: 28px;
 }}
-QPushButton#action-btn:hover {{ background: {SURFACE_3}; border-color: {ACCENT}; color: {ACCENT}; }}
+QPushButton#action-btn:hover {{ background: {SURFACE_3}; border-color: {ACCENT}; color: {TEXT_PRIMARY}; }}
 
 QPushButton#primary-btn {{
     background: {ACCENT}; border: none; border-radius: 6px;
@@ -132,11 +141,11 @@ QPushButton#danger-btn {{
     font-size: 12px; font-family: {FONT_FAMILY};
     padding: 5px 14px; min-height: 28px;
 }}
-QPushButton#danger-btn:hover {{ background: rgba(255,59,92,0.10); }}
+QPushButton#danger-btn:hover {{ background: {DANGER_DIM}; }}
 
 /* Shortcut table */
 QLabel#shortcut-key {{
-    color: {ACCENT}; font-size: 11px; font-weight: 600;
+    color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;
     font-family: 'Cascadia Code', 'Consolas', monospace;
     background: {SURFACE_2}; border: 1px solid {BORDER_MED};
     border-radius: 4px; padding: 2px 7px;
@@ -385,7 +394,7 @@ class _ThemeCard(QPushButton):
         background: {gradient};
         border: 2px solid {border};
         border-radius: 10px;
-        color: rgba(255,255,255,0.90);
+        color: {text};
         font-size: 11px; font-weight: 500;
         text-align: center;
         padding: 0;
@@ -393,30 +402,38 @@ class _ThemeCard(QPushButton):
     QPushButton:hover {{ border-color: rgba(255,255,255,0.35); }}
     """
 
-    def __init__(self, name: str, gradient: str, accent: str, parent=None):
+    def __init__(
+        self, name: str, gradient: str, accent: str, light: bool = False, parent=None
+    ):
         super().__init__(parent)
         self._name     = name
         self._gradient = gradient
         self._accent   = accent
+        self._text = "#172033" if light else TEXT_PRIMARY
         self.setFixedSize(160, 64)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setText(name)
         self.setSelected(False)
 
     def setSelected(self, selected: bool) -> None:
-        border = self._accent if selected else "rgba(255,255,255,0.10)"
-        self.setStyleSheet(self._CARD_QSS.format(gradient=self._gradient, border=border))
+        # Selected: cyan outer ring; unselected: subtle white edge
+        border = self._accent if selected else BORDER_MED
+        self.setStyleSheet(self._CARD_QSS.format(
+            gradient=self._gradient, border=border, text=self._text
+        ))
 
 
 class _AppearanceSection(QWidget):
     bookmarks_bar_toggled   = pyqtSignal(bool)
     background_path_changed = pyqtSignal(str)   # absolute path or "" to clear
-    theme_preset_changed    = pyqtSignal(str)   # preset name
+    theme_preset_changed    = pyqtSignal(str)   # new-tab preset name
+    chrome_theme_changed    = pyqtSignal(str)   # browser chrome colour theme
 
     def __init__(self, settings: SettingsManager, parent=None):
         super().__init__(parent)
         self._settings = settings
         self._theme_cards: list[_ThemeCard] = []
+        self._chrome_swatches: list[QPushButton] = []
         self._build()
 
     def _build(self):
@@ -432,7 +449,7 @@ class _AppearanceSection(QWidget):
         # ── Bookmarks bar toggle ──────────────────────────────────────
         bm_row = _row("Show bookmarks bar", "Display pinned bookmarks below the toolbar.")
         self._bm_cb = QCheckBox()
-        self._bm_cb.setChecked(self._settings.get("bookmarks_bar_visible", True))
+        self._bm_cb.setChecked(self._settings.get("bookmarks_bar_visible", False))
         bm_row.layout().addWidget(self._bm_cb)
         layout.addWidget(_card(bm_row))
 
@@ -455,13 +472,15 @@ class _AppearanceSection(QWidget):
         theme_desc.setWordWrap(True)
         theme_v.addWidget(theme_desc)
 
-        # Build grid — 3 cards per row
+        # A compact two-column grid keeps previews readable at the minimum DPI.
         grid = QGridLayout()
         grid.setSpacing(10)
-        current_preset = self._settings.get("theme.preset", "Neo Noir")
-        col_count = 3
+        current_preset = self._settings.get("theme.preset", "Quiet Graphite")
+        col_count = 2
         for idx, (name, props) in enumerate(PRESET_THEMES.items()):
-            card = _ThemeCard(name, props["gradient"], props["accent"])
+            card = _ThemeCard(
+                name, props["gradient"], props["accent"], props.get("light") == "true"
+            )
             card.setSelected(name == current_preset)
             card.clicked.connect(lambda _, n=name: self._on_preset_clicked(n))
             grid.addWidget(card, idx // col_count, idx % col_count)
@@ -514,9 +533,76 @@ class _AppearanceSection(QWidget):
         bg_v.addLayout(btn_row)
         layout.addWidget(bg_card)
 
+        # ── Browser colour theme ──────────────────────────────────────
+        chrome_lbl = QLabel("BROWSER COLOUR THEME")
+        chrome_lbl.setObjectName("subsection-heading")
+        layout.addWidget(chrome_lbl)
+
+        chrome_card = QWidget()
+        chrome_card.setObjectName("card")
+        chrome_v = QVBoxLayout(chrome_card)
+        chrome_v.setContentsMargins(20, 16, 20, 16)
+        chrome_v.setSpacing(10)
+
+        chrome_desc = QLabel(
+            "Changes the accent highlights of the browser chrome — tabs, sidebar, "
+            "focus rings, scrollbars. Restart is not required."
+        )
+        chrome_desc.setObjectName("row-desc")
+        chrome_desc.setWordWrap(True)
+        chrome_v.addWidget(chrome_desc)
+
+        swatches_layout = QGridLayout()
+        swatches_layout.setSpacing(8)
+
+        current_chrome = self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME)
+        for index, (name, props) in enumerate(CHROME_THEMES.items()):
+            btn = QPushButton(name)
+            btn.setObjectName("chrome-swatch")
+            btn.setFixedSize(110, 44)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(name)
+            is_selected = (name == current_chrome)
+            self._apply_swatch_style(btn, props["accent"], props["cyan"], is_selected)
+            btn.clicked.connect(lambda _, n=name: self._on_chrome_theme_clicked(n))
+            swatches_layout.addWidget(btn, index // 3, index % 3)
+            self._chrome_swatches.append(btn)
+
+        chrome_v.addLayout(swatches_layout)
+        layout.addWidget(chrome_card)
+
         layout.addStretch(1)
 
         self._bm_cb.toggled.connect(self.bookmarks_bar_toggled)
+
+    @staticmethod
+    def _apply_swatch_style(btn: QPushButton, accent: str, cyan: str, selected: bool) -> None:
+        border_color = cyan if selected else "rgba(255,255,255,0.12)"
+        border_width = "2px" if selected else "1px"
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+                    stop:0 {accent}33, stop:1 {cyan}22);
+                border: {border_width} solid {border_color};
+                border-radius: 8px;
+                color: rgba(255,255,255,0.90);
+                font-size: 10px;
+                font-weight: {"600" if selected else "400"};
+            }}
+            QPushButton:hover {{
+                border: 2px solid {accent};
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+                    stop:0 {accent}55, stop:1 {cyan}33);
+            }}
+        """)
+
+    def _on_chrome_theme_clicked(self, name: str) -> None:
+        names = list(CHROME_THEMES.keys())
+        for i, btn in enumerate(self._chrome_swatches):
+            n = names[i]
+            props = CHROME_THEMES[n]
+            self._apply_swatch_style(btn, props["accent"], props["cyan"], n == name)
+        self.chrome_theme_changed.emit(name)
 
     def _on_preset_clicked(self, name: str) -> None:
         for card in self._theme_cards:
@@ -542,9 +628,15 @@ class _AppearanceSection(QWidget):
         self._bm_cb.blockSignals(False)
         current = self._settings.get("theme.background_path", "")
         self._bg_path_lbl.setText(current or "No image selected")
-        current_preset = self._settings.get("theme.preset", "Neo Noir")
+        current_preset = self._settings.get("theme.preset", "Quiet Graphite")
         for card in self._theme_cards:
             card.setSelected(card._name == current_preset)
+        current_chrome = self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME)
+        names = list(CHROME_THEMES.keys())
+        for i, btn in enumerate(self._chrome_swatches):
+            n = names[i]
+            props = CHROME_THEMES[n]
+            self._apply_swatch_style(btn, props["accent"], props["cyan"], n == current_chrome)
 
 
 class _BookmarksSection(QWidget):
@@ -641,7 +733,7 @@ class _BookmarksSection(QWidget):
         export_v.setSpacing(8)
 
         export_desc = QLabel(
-            "Save all AXIOM bookmarks as an HTML file that any browser can import."
+            "Save all ONCA bookmarks as an HTML file that any browser can import."
         )
         export_desc.setObjectName("row-desc")
         export_desc.setWordWrap(True)
@@ -673,7 +765,7 @@ class _BookmarksSection(QWidget):
                 self.bookmarks_imported.emit(added)
             else:
                 self._chrome_status.setStyleSheet(f"color: {TEXT_SECONDARY};")
-                self._chrome_status.setText("No new bookmarks found — all already exist in AXIOM.")
+                self._chrome_status.setText("No new bookmarks found — all already exist in ONCA.")
         except FileNotFoundError as exc:
             self._chrome_status.setStyleSheet(f"color: #FF453A;")
             self._chrome_status.setText(str(exc))
@@ -697,7 +789,7 @@ class _BookmarksSection(QWidget):
                 self.bookmarks_imported.emit(added)
             else:
                 self._html_status.setStyleSheet(f"color: {TEXT_SECONDARY};")
-                self._html_status.setText("No new bookmarks found — all already exist in AXIOM.")
+                self._html_status.setText("No new bookmarks found — all already exist in ONCA.")
         except Exception as exc:
             self._html_status.setStyleSheet(f"color: #FF453A;")
             self._html_status.setText(f"Error reading file: {exc}")
@@ -705,7 +797,7 @@ class _BookmarksSection(QWidget):
     def _on_export_html(self):
         self._export_status.setText("")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Bookmarks", "axiom_bookmarks.html",
+            self, "Export Bookmarks", "onca_bookmarks.html",
             "HTML Files (*.html);;All Files (*)"
         )
         if not path:
@@ -736,9 +828,20 @@ class _ShortcutsSection(QWidget):
 
         shortcuts = [
             ("Ctrl+T",        "Open new tab"),
+            ("Ctrl+Shift+T",  "Reopen the last closed tab"),
             ("Ctrl+W",        "Close current tab"),
+            ("Ctrl+Tab",      "Move to the next tab"),
+            ("Ctrl+Shift+Tab", "Move to the previous tab"),
+            ("Ctrl+L / Ctrl+K", "Focus address and search bar"),
+            ("Ctrl+F",        "Find text in the current page"),
             ("Ctrl+D",        "Bookmark current page"),
             ("Ctrl+Shift+B",  "Show / hide bookmarks bar"),
+            ("Ctrl+\\",       "Collapse / expand workspace sidebar"),
+            ("Ctrl++ / Ctrl+-", "Zoom page in / out"),
+            ("Ctrl+0",        "Reset page zoom"),
+            ("Ctrl+P",        "Print the current page"),
+            ("Ctrl+Shift+P",  "Open command palette"),
+            ("Ctrl+Shift+A",  "Search open tabs"),
             ("F5",            "Reload page"),
             ("F12",           "Toggle Developer Tools"),
             ("Alt+Left",      "Go back"),
@@ -754,7 +857,7 @@ class _ShortcutsSection(QWidget):
             hl.setContentsMargins(0, 10, 0, 10)
             key_lbl = QLabel(key)
             key_lbl.setObjectName("shortcut-key")
-            key_lbl.setFixedWidth(200)
+            key_lbl.setFixedWidth(220)
             desc_lbl = QLabel(desc)
             desc_lbl.setObjectName("shortcut-desc")
             hl.addWidget(key_lbl)
@@ -776,7 +879,7 @@ class _AboutSection(QWidget):
         layout.setSpacing(20)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        heading = QLabel("About AXIOM")
+        heading = QLabel("About ONCA")
         heading.setObjectName("section-heading")
         layout.addWidget(heading)
 
@@ -787,10 +890,10 @@ class _AboutSection(QWidget):
         ac_layout.setSpacing(8)
 
         for label, value in [
-            ("Version",  "1.0.0"),
+            ("Version",  ONCA_VERSION),
             ("Engine",   "Chromium via Qt WebEngine"),
             ("Runtime",  "PyQt6"),
-            ("Theme",    "Neo-Future Dark"),
+            ("Theme",    "Adaptive workspace presets"),
         ]:
             row = QHBoxLayout()
             lbl = QLabel(label)
@@ -819,23 +922,31 @@ class AxiomSettingsPage(QWidget):
     bookmarks_bar_toggled      = pyqtSignal(bool)
     bookmarks_imported         = pyqtSignal(list)   # list[Bookmark]
     background_path_changed    = pyqtSignal(str)    # new tab background image path
-    theme_preset_changed       = pyqtSignal(str)    # preset name
+    theme_preset_changed       = pyqtSignal(str)    # new-tab preset name
+    chrome_theme_changed       = pyqtSignal(str)    # browser chrome colour theme
+    chrome_imported            = pyqtSignal(object)
 
     def __init__(
         self,
         interceptor: AdBlockInterceptor,
         settings_mgr: SettingsManager,
         bookmarks_mgr: Optional[BookmarksManager] = None,
+        history_mgr: Optional[HistoryManager] = None,
+        sync_controller: Optional[SyncController] = None,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("settings-root")
+        self._theme_name = _DEFAULT_CHROME_THEME
         self.setStyleSheet(_PAGE_QSS)
         self._interceptor = interceptor
         self._settings = settings_mgr
         self._bookmarks_mgr = bookmarks_mgr
+        self._history_mgr = history_mgr
+        self._sync_controller = sync_controller
         self._nav_btns: list[QPushButton] = []
         self._setup_ui()
+        self._contours = OncaContourOverlay(self)
 
     def _setup_ui(self) -> None:
         root = QHBoxLayout(self)
@@ -850,15 +961,18 @@ class AxiomSettingsPage(QWidget):
         nav_layout.setContentsMargins(12, 24, 12, 16)
         nav_layout.setSpacing(2)
 
-        title = QLabel("Settings")
-        title.setStyleSheet(
+        self._nav_title = QLabel("Settings")
+        self._nav_title.setStyleSheet(
             f"color: {TEXT_PRIMARY}; font-size: 20px; font-weight: 700;"
             f" font-family: {FONT_FAMILY}; background: transparent;"
             f" padding: 0 4px 16px 4px;"
         )
-        nav_layout.addWidget(title)
+        nav_layout.addWidget(self._nav_title)
 
-        sections = ["General", "Adblock", "Appearance", "Bookmarks", "Shortcuts", "About"]
+        sections = [
+            "General", "Sync", "Adblock", "Appearance",
+            "Bookmarks", "Shortcuts", "About",
+        ]
         for i, name in enumerate(sections):
             btn = QPushButton(name)
             btn.setObjectName("nav-item")
@@ -874,14 +988,21 @@ class AxiomSettingsPage(QWidget):
         root.addWidget(nav_widget)
 
         # Vertical divider
-        vline = QFrame()
-        vline.setFrameShape(QFrame.Shape.VLine)
-        vline.setFixedWidth(1)
-        vline.setStyleSheet(f"background: {BORDER_MED}; border: none;")
-        root.addWidget(vline)
+        self._vline = QFrame()
+        self._vline.setFrameShape(QFrame.Shape.VLine)
+        self._vline.setFixedWidth(1)
+        self._vline.setStyleSheet(f"background: {BORDER_MED}; border: none;")
+        root.addWidget(self._vline)
 
         # ── Right content stack ───────────────────────────────────
         self._general    = _GeneralSection(self._settings)
+        self._sync_s = (
+            AxiomSyncSection(
+                self._sync_controller, self._bookmarks_mgr, self._history_mgr,
+            )
+            if self._sync_controller and self._bookmarks_mgr and self._history_mgr
+            else QWidget()
+        )
         self._adblock_s  = _AdblockSection(self._interceptor)
         self._appearance = _AppearanceSection(self._settings)
         self._bm_section = _BookmarksSection(self._bookmarks_mgr) if self._bookmarks_mgr else QWidget()
@@ -890,7 +1011,7 @@ class AxiomSettingsPage(QWidget):
 
         self._stack = QStackedWidget()
         for section in (
-            self._general, self._adblock_s, self._appearance,
+            self._general, self._sync_s, self._adblock_s, self._appearance,
             self._bm_section, self._shortcuts, self._about
         ):
             self._stack.addWidget(_scroll_wrap(section))
@@ -905,8 +1026,11 @@ class AxiomSettingsPage(QWidget):
         self._appearance.bookmarks_bar_toggled.connect(self.bookmarks_bar_toggled)
         self._appearance.background_path_changed.connect(self.background_path_changed)
         self._appearance.theme_preset_changed.connect(self.theme_preset_changed)
+        self._appearance.chrome_theme_changed.connect(self.chrome_theme_changed)
         if isinstance(self._bm_section, _BookmarksSection):
             self._bm_section.bookmarks_imported.connect(self.bookmarks_imported)
+        if isinstance(self._sync_s, AxiomSyncSection):
+            self._sync_s.chrome_imported.connect(self.chrome_imported)
 
         self._switch(0)
 
@@ -922,3 +1046,37 @@ class AxiomSettingsPage(QWidget):
         self._general.refresh()
         self._adblock_s.refresh()
         self._appearance.refresh(bookmarks_visible)
+        if isinstance(self._sync_s, AxiomSyncSection):
+            self._sync_s.refresh()
+
+    def show_section(self, name: str) -> bool:
+        sections = [
+            "General", "Sync", "Adblock", "Appearance",
+            "Bookmarks", "Shortcuts", "About",
+        ]
+        try:
+            index = [section.casefold() for section in sections].index(name.casefold())
+        except ValueError:
+            return False
+        self._switch(index)
+        return True
+
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        tokens = theme_tokens(theme_name)
+        self.setStyleSheet(adapt_qss(_PAGE_QSS, theme_name))
+        self._nav_title.setStyleSheet(
+            f"color: {tokens['text_primary']}; font-size: 20px; font-weight: 700;"
+            f" font-family: {FONT_FAMILY}; background: transparent;"
+            f" padding: 0 4px 16px 4px;"
+        )
+        self._vline.setStyleSheet(
+            f"background: {tokens['border_med']}; border: none;"
+        )
+        for scroll in self.findChildren(QScrollArea):
+            scroll.setStyleSheet(
+                f"QScrollArea {{ background: {tokens['bg']}; border: none; }}"
+            )
+        if isinstance(self._sync_s, AxiomSyncSection):
+            self._sync_s.apply_theme(theme_name)
+        self._contours.apply_theme(theme_name)

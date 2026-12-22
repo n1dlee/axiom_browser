@@ -123,6 +123,14 @@ def test_resume_tab(tab_mgr: TabManager) -> None:
     assert tab_mgr.get_tab(tab_id).suspended is False
 
 
+def test_switching_to_suspended_tab_resumes_it(tab_mgr: TabManager) -> None:
+    tab_id = tab_mgr.create_tab()
+    tab_mgr.suspend_tab(tab_id)
+    tab_mgr.switch_to(tab_id)
+    assert tab_mgr.get_tab(tab_id).suspended is False
+    assert tab_mgr.get_active_tab_id() == tab_id
+
+
 def test_suspend_nonexistent_tab_no_error(tab_mgr: TabManager) -> None:
     tab_mgr.suspend_tab(999)  # must not raise
 

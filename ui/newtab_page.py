@@ -1,107 +1,109 @@
-"""
-AXIOM New Tab Page
-------------------
-Generates a self-contained HTML new-tab page injected via setHtml().
-
-Features
---------
-- Full-screen background: user image (base64 data-URI) or themed gradient.
-- 10 built-in dark theme presets (Neo Noir, Catppuccin, Dracula, …)
-- Live clock (HH:MM) updated every second.
-- Google-style search bar that queries the user's configured search engine.
-- Quick-access bookmarks grid (up to 12, icon + title cards).
-- Minimal AXIOM watermark.
-"""
+"""Quiet, keyboard-first new-tab dashboard for ONCA."""
 
 from __future__ import annotations
 
 import base64
+import binascii
+from html import escape as html_escape
 import json
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
+from core.navigation import validate_search_url_template
 from storage.bookmarks_manager import Bookmark
 
-# ---------------------------------------------------------------------------
-# Preset theme catalogue
-# ---------------------------------------------------------------------------
 
 PRESET_THEMES: dict[str, dict[str, str]] = {
-    "Neo Noir": {
-        "gradient": "linear-gradient(135deg, #0D0F1A 0%, #141428 35%, #1a1040 65%, #0a0a1a 100%)",
-        "accent":   "#5B9CF6",
+    "Quiet Graphite": {
+        "gradient": "radial-gradient(ellipse at 82% -12%, #331317 0, transparent 34%), linear-gradient(145deg, #0c0c0e 0%, #171719 52%, #101012 100%)",
+        "accent": "#a52b35",
+        "cyan": "#bd3e47",
+        "grid": "rgba(143,32,41,.16)",
+        "light": "false",
+        "base": "#0c0c0e",
     },
-    "Midnight Blue": {
-        "gradient": "linear-gradient(135deg, #0a0e1a 0%, #0d1530 40%, #111d45 70%, #080d1a 100%)",
-        "accent":   "#4D8EFF",
+    "Midnight": {
+        "gradient": "radial-gradient(circle at 75% 8%, #17345b 0, transparent 32%), linear-gradient(150deg, #0c111a 0%, #111a29 55%, #0b1018 100%)",
+        "accent": "#7da8ff",
+        "cyan": "#6bc7d9",
+        "grid": "rgba(125,168,255,.05)",
+        "light": "false",
+        "base": "#0c111a",
     },
-    "Catppuccin Mocha": {
-        "gradient": "linear-gradient(135deg, #1e1e2e 0%, #181825 35%, #1e1e2e 65%, #11111b 100%)",
-        "accent":   "#CBA6F7",
+    "Warm Stone": {
+        "gradient": "radial-gradient(circle at 18% 5%, #493b35 0, transparent 32%), linear-gradient(145deg, #171513 0%, #24201d 55%, #151311 100%)",
+        "accent": "#dda57e",
+        "cyan": "#a7b78b",
+        "grid": "rgba(255,255,255,.04)",
+        "light": "false",
+        "base": "#171513",
     },
-    "Dracula": {
-        "gradient": "linear-gradient(135deg, #282a36 0%, #21222c 35%, #282a36 65%, #1a1b23 100%)",
-        "accent":   "#BD93F9",
-    },
-    "Tokyo Night": {
-        "gradient": "linear-gradient(135deg, #1a1b2e 0%, #16161e 35%, #1f202e 65%, #0f0f1a 100%)",
-        "accent":   "#7AA2F7",
-    },
-    "Solarized Dark": {
-        "gradient": "linear-gradient(135deg, #002b36 0%, #073642 35%, #002b36 65%, #00212b 100%)",
-        "accent":   "#268BD2",
-    },
-    "AMOLED Black": {
-        "gradient": "linear-gradient(135deg, #000000 0%, #080808 35%, #050505 65%, #000000 100%)",
-        "accent":   "#FF6B6B",
-    },
-    "Nord": {
-        "gradient": "linear-gradient(135deg, #2e3440 0%, #3b4252 35%, #2e3440 65%, #242933 100%)",
-        "accent":   "#88C0D0",
-    },
-    "Gruvbox": {
-        "gradient": "linear-gradient(135deg, #282828 0%, #3c3836 35%, #282828 65%, #1d2021 100%)",
-        "accent":   "#FABD2F",
-    },
-    "Rose Pine": {
-        "gradient": "linear-gradient(135deg, #191724 0%, #1f1d2e 35%, #191724 65%, #111020 100%)",
-        "accent":   "#EBBCBA",
+    "Soft Light": {
+        "gradient": "radial-gradient(circle at 12% 2%, #dfe7ff 0, transparent 38%), linear-gradient(145deg, #f7f8fb 0%, #eef1f7 58%, #f8f9fb 100%)",
+        "accent": "#496fc7",
+        "cyan": "#287f77",
+        "grid": "rgba(25,35,55,.055)",
+        "light": "true",
+        "base": "#f7f8fb",
     },
 }
 
-_DEFAULT_PRESET = "Neo Noir"
-_MAX_QUICK_ACCESS = 12
+_DEFAULT_PRESET = "Quiet Graphite"
+_MAX_QUICK_ACCESS = 10
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _img_to_data_uri(path: str) -> Optional[str]:
-    """Read an image from disk and return a data: URI, or None on failure."""
+def _img_to_file_uri(path: str) -> Optional[str]:
     try:
-        ext = Path(path).suffix.lower().lstrip(".")
-        mime = {
-            "jpg": "image/jpeg", "jpeg": "image/jpeg",
-            "png": "image/png", "webp": "image/webp",
-            "gif": "image/gif",
-        }.get(ext, "image/png")
-        with open(path, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("ascii")
-        return f"data:{mime};base64,{b64}"
-    except OSError:
+        image = Path(path)
+        return image.as_uri() if image.exists() else None
+    except (OSError, ValueError):
         return None
 
 
-def _favicon_data_uri(b64: str) -> str:
-    if b64:
-        return f"data:image/png;base64,{b64}"
+def _favicon_data_uri(value: str) -> str:
+    if value:
+        try:
+            base64.b64decode(value, validate=True)
+            return f"data:image/png;base64,{value}"
+        except (binascii.Error, ValueError):
+            pass
     return ""
 
 
-# ---------------------------------------------------------------------------
-# HTML generator
-# ---------------------------------------------------------------------------
+def _safe_bookmark_href(url: str) -> str:
+    try:
+        if urlsplit(url).scheme.lower() not in {"http", "https", "ftp", "file"}:
+            return "#"
+    except (TypeError, ValueError):
+        return "#"
+    return html_escape(url, quote=True)
+
+
+def _bookmark_cards(bookmarks: list[Bookmark]) -> str:
+    cards: list[str] = []
+    for bookmark in bookmarks[:_MAX_QUICK_ACCESS]:
+        title = (bookmark.title or bookmark.url).strip() or "Untitled"
+        safe_title = html_escape(title, quote=True)
+        href = _safe_bookmark_href(bookmark.url)
+        favicon = _favicon_data_uri(bookmark.favicon_b64)
+        if favicon:
+            mark = f'<img class="site-mark" src="{favicon}" alt="">'
+        else:
+            letter = html_escape(title[:1].upper(), quote=True)
+            mark = f'<span class="site-mark site-letter">{letter}</span>'
+        cards.append(
+            f'<a class="site" href="{href}" data-url="{href}" title="{safe_title}">'
+            f'{mark}<span class="site-name">{safe_title}</span>'
+            '<span class="site-arrow" aria-hidden="true">&#8599;</span></a>'
+        )
+    return "".join(cards)
+
+
+def newtab_base_color(preset: str = _DEFAULT_PRESET) -> str:
+    """Return the first-paint colour used before WebEngine renders the page."""
+    return PRESET_THEMES.get(preset, PRESET_THEMES[_DEFAULT_PRESET])["base"]
+
 
 def generate_newtab_html(
     bookmarks: list[Bookmark],
@@ -109,221 +111,156 @@ def generate_newtab_html(
     preset: str = _DEFAULT_PRESET,
     search_url: str = "https://www.google.com/search?q={}",
 ) -> str:
-    """Return a complete HTML string for the AXIOM new-tab page."""
+    """Return a self-contained, restrained new-tab dashboard.
 
-    # ── Theme ─────────────────────────────────────────────────────────
+    Search intentionally lives only in the omnibox.  The validated template is
+    exposed for future dashboard commands and retained for compatibility.
+    """
+
     theme = PRESET_THEMES.get(preset, PRESET_THEMES[_DEFAULT_PRESET])
-    accent = theme["accent"]
-
-    # ── Background ────────────────────────────────────────────────────
-    bg_data_uri = _img_to_data_uri(background_path) if background_path else None
-    if bg_data_uri:
-        bg_css = f"background: url('{bg_data_uri}') center/cover no-repeat fixed;"
-        overlay_alpha = 0.30
-    else:
-        bg_css = f"background: {theme['gradient']};"
-        overlay_alpha = 0.0
-
-    # ── Search URL (safe for JS string literal) ───────────────────────
-    safe_search_url = json.dumps(search_url)   # includes surrounding quotes + escaping
-
-    # ── Quick-access bookmarks (up to _MAX_QUICK_ACCESS) ─────────────
-    shown = bookmarks[:_MAX_QUICK_ACCESS]
-    cards_html = ""
-    for bm in shown:
-        fav_uri = _favicon_data_uri(bm.favicon_b64)
-        icon_html = (
-            f'<img class="card-icon" src="{fav_uri}" alt="">'
-            if fav_uri else
-            '<div class="card-icon card-letter">'
-            + (bm.title[:1].upper() if bm.title else "?")
-            + "</div>"
-        )
-        title = (bm.title or bm.url)[:24]
-        safe_url   = bm.url.replace('"', "%22")
-        safe_title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        cards_html += f"""
-        <a class="card" href="{safe_url}" title="{safe_title}">
-            {icon_html}
-            <span class="card-title">{safe_title}</span>
-        </a>"""
-
-    # ── Full HTML ─────────────────────────────────────────────────────
-    return f"""<!DOCTYPE html>
+    custom_background = _img_to_file_uri(background_path) if background_path else None
+    background = (
+        f"url('{custom_background}') center / cover no-repeat fixed"
+        if custom_background
+        else theme["gradient"]
+    )
+    is_light = theme.get("light") == "true"
+    colors = {
+        "text": "#172033" if is_light else "#f2f4f8",
+        "muted": "rgba(23,32,51,.62)" if is_light else "rgba(235,239,247,.58)",
+        "surface": "rgba(255,255,255,.64)" if is_light else "rgba(255,255,255,.055)",
+        "surface_hover": "rgba(255,255,255,.88)" if is_light else "rgba(255,255,255,.095)",
+        "border": "rgba(32,47,76,.12)" if is_light else "rgba(255,255,255,.09)",
+        "shadow": "rgba(43,55,80,.14)" if is_light else "rgba(0,0,0,.28)",
+        "scrim": "rgba(7,9,14,.54)" if custom_background else "transparent",
+    }
+    cards = _bookmark_cards(bookmarks)
+    content = (
+        f'<div class="sites" aria-label="Quick access">{cards}</div>'
+        if cards
+        else '<div class="empty">Save a page with <kbd>Ctrl</kbd><span>+</span><kbd>D</kbd> to see it here.</div>'
+    )
+    template = r'''<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>New Tab</title>
 <style>
-  *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
-
-  html, body {{
-    width: 100%; height: 100%;
-    font-family: -apple-system, 'Segoe UI Variable', 'Segoe UI', sans-serif;
-    overflow: hidden;
-  }}
-
-  body {{ {bg_css} }}
-
-  .overlay {{
-    position: fixed; inset: 0;
-    background: rgba(0,0,0,{overlay_alpha});
-  }}
-
-  .page {{
-    position: relative; z-index: 1;
-    display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
-    height: 100vh; gap: 28px;
-  }}
-
-  /* ── Clock ── */
-  .clock {{
-    font-size: 72px; font-weight: 200; letter-spacing: -2px;
-    color: rgba(255,255,255,0.92);
-    text-shadow: 0 2px 24px rgba(0,0,0,0.5);
-    line-height: 1; user-select: none;
-  }}
-
-  /* ── Search bar ── */
-  .search-wrap {{
-    width: 100%; max-width: 560px; padding: 0 16px;
-  }}
-  .search-form {{
-    display: flex; align-items: center;
-    background: rgba(255,255,255,0.10);
-    border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 26px;
-    backdrop-filter: blur(16px);
-    padding: 0 18px;
-    transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-  }}
-  .search-form:focus-within {{
-    background: rgba(255,255,255,0.16);
-    border-color: {accent}99;
-    box-shadow: 0 0 0 3px {accent}22;
-  }}
-  .search-icon {{
-    font-size: 15px; color: rgba(255,255,255,0.45);
-    margin-right: 10px; flex-shrink: 0; user-select: none;
-  }}
-  .search-input {{
-    flex: 1;
-    background: transparent; border: none; outline: none;
-    color: rgba(255,255,255,0.92);
-    font-size: 15px; font-weight: 400;
-    height: 44px;
-    font-family: -apple-system, 'Segoe UI Variable', 'Segoe UI', sans-serif;
-  }}
-  .search-input::placeholder {{ color: rgba(255,255,255,0.38); }}
-
-  /* ── Quick-access grid ── */
-  .grid {{
-    display: flex; flex-wrap: wrap;
-    justify-content: center; gap: 14px;
-    max-width: 720px; padding: 0 16px;
-  }}
-
-  .card {{
-    display: flex; flex-direction: column;
-    align-items: center; gap: 7px;
-    width: 88px; padding: 14px 8px 12px;
-    background: rgba(255,255,255,0.08);
-    border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 14px;
-    backdrop-filter: blur(12px);
-    text-decoration: none;
-    transition: background 120ms ease, transform 120ms ease, border-color 120ms ease;
-    cursor: pointer;
-  }}
-  .card:hover {{
-    background: rgba(255,255,255,0.16);
-    border-color: {accent}88;
-    transform: translateY(-2px);
-  }}
-  .card:active {{ transform: translateY(0); }}
-
-  .card-icon {{
-    width: 32px; height: 32px;
-    object-fit: contain; border-radius: 6px;
-  }}
-  .card-letter {{
-    width: 32px; height: 32px; border-radius: 8px;
-    background: {accent}33;
-    border: 1px solid {accent}66;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 15px; font-weight: 600; color: {accent};
-  }}
-  .card-title {{
-    font-size: 11px; font-weight: 400;
-    color: rgba(255,255,255,0.80);
-    text-align: center;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    max-width: 76px;
-  }}
-
-  .hint {{
-    font-size: 13px; color: rgba(255,255,255,0.35); user-select: none;
-  }}
-
-  .watermark {{
-    position: fixed; bottom: 16px; right: 20px;
-    font-size: 11px; font-weight: 600; letter-spacing: 3px;
-    color: rgba(255,255,255,0.18); user-select: none;
-  }}
+:root {
+  color-scheme: __COLOR_SCHEME__;
+  --text: __TEXT__; --muted: __MUTED__; --surface: __SURFACE__;
+  --surface-hover: __SURFACE_HOVER__; --border: __BORDER__;
+  --accent: __ACCENT__; --accent-2: __ACCENT_2__; --shadow: __SHADOW__;
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; min-height: 100%; margin: 0; }
+body {
+  overflow: auto; color: var(--text); background: __BACKGROUND__;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, __SCRIM__, transparent 52%);
+}
+body::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .46;
+  background-image:
+    radial-gradient(ellipse 82% 58% at 104% 2%, transparent 73.8%, __GRID__ 74%, transparent 74.35%),
+    radial-gradient(ellipse 70% 52% at -5% 92%, transparent 72.8%, __GRID__ 73%, transparent 73.35%),
+    radial-gradient(ellipse 60% 44% at 76% 106%, transparent 70.8%, __GRID__ 71%, transparent 71.35%);
+}
+.shell {
+  position: relative; z-index: 1; width: min(960px, calc(100% - 64px));
+  min-height: 100vh; margin: 0 auto; display: flex; flex-direction: column;
+  padding: clamp(56px, 10vh, 104px) 0 28px;
+}
+.eyebrow { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 650; letter-spacing: .13em; text-transform: uppercase; }
+.eyebrow::before { content: ""; width: 20px; height: 2px; border-radius: 2px; background: var(--accent); }
+h1 { margin: 18px 0 8px; max-width: 670px; font-size: clamp(40px, 6vw, 70px); line-height: 1.02; letter-spacing: -.05em; font-weight: 600; }
+.intro { color: var(--muted); font-size: 15px; line-height: 1.6; }
+.meta { display: flex; align-items: baseline; gap: 14px; margin-top: 26px; }
+.clock { font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 560; letter-spacing: -.03em; }
+.date { color: var(--muted); font-size: 13px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; margin: clamp(58px, 10vh, 92px) 0 15px; }
+.section-head h2 { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: .02em; }
+.section-head span { color: var(--muted); font-size: 12px; }
+.sites { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.site {
+  min-width: 0; min-height: 116px; padding: 16px; display: grid;
+  grid-template-columns: 34px 1fr auto; grid-template-rows: 1fr auto;
+  align-items: start; gap: 12px 9px; color: var(--text); text-decoration: none;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 12px 34px transparent; backdrop-filter: blur(18px);
+  transition: transform 150ms ease, background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+.site:hover { transform: translateY(-2px); background: var(--surface-hover); border-color: color-mix(in srgb, var(--accent) 48%, transparent); box-shadow: 0 14px 34px var(--shadow); }
+.site:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.site-mark { width: 34px; height: 34px; object-fit: contain; border-radius: 9px; }
+.site-letter { display: grid; place-items: center; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); font-size: 14px; font-weight: 700; }
+.site-name { grid-column: 1 / 3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-self: end; font-size: 12px; }
+.site-arrow { grid-column: 3; grid-row: 1; color: var(--muted); font-size: 12px; opacity: 0; transition: opacity 150ms ease; }
+.site:hover .site-arrow { opacity: 1; }
+.empty { padding: 28px; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 14px; font-size: 13px; }
+kbd { padding: 2px 6px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 5px; font: inherit; }
+.empty span { padding: 0 4px; }
+.footer { margin-top: auto; padding-top: 44px; display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.shortcuts { display: flex; gap: 18px; }
+@media (max-width: 820px) { .sites { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .shell { width: calc(100% - 32px); } .sites { grid-template-columns: repeat(2, minmax(0, 1fr)); } .shortcuts { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<div class="overlay"></div>
-<div class="page">
-  <div class="clock" id="clock">00:00</div>
-
-  <div class="search-wrap">
-    <form class="search-form" id="search-form">
-      <span class="search-icon">&#128269;</span>
-      <input
-        class="search-input"
-        id="search-input"
-        type="text"
-        placeholder="Search or enter URL\u2026"
-        autocomplete="off"
-        spellcheck="false"
-      >
-    </form>
-  </div>
-
-  {'<div class="grid">' + cards_html + '</div>'
-    if shown else
-    '<p class="hint">No bookmarks yet \u2014 press Ctrl+D to add one</p>'}
-</div>
-<div class="watermark">AXIOM</div>
-
+<main class="shell">
+  <header>
+    <div class="eyebrow">ONCA workspace</div>
+    <h1 id="greeting">Good morning.</h1>
+    <p class="intro">Where would you like to go next? Start typing in the address bar.</p>
+    <div class="meta"><time class="clock" id="clock">00:00</time><time class="date" id="date"></time></div>
+  </header>
+  <section>
+    <div class="section-head"><h2>Quick access</h2><span>your saved places</span></div>
+    __CONTENT__
+  </section>
+  <footer class="footer"><span>ONCA</span><div class="shortcuts"><span>Ctrl + L &nbsp; Address</span><span>Ctrl + K &nbsp; Commands</span><span>Ctrl + T &nbsp; New tab</span></div></footer>
+</main>
 <script>
-  (function () {{
-    // ── Clock ──
-    function tick() {{
-      var now = new Date();
-      var h = String(now.getHours()).padStart(2, '0');
-      var m = String(now.getMinutes()).padStart(2, '0');
-      document.getElementById('clock').textContent = h + ':' + m;
-    }}
-    tick();
-    setInterval(tick, 1000);
-
-    // ── Search ──
-    var SEARCH_URL = {safe_search_url};
-    document.getElementById('search-form').addEventListener('submit', function (e) {{
-      e.preventDefault();
-      var q = document.getElementById('search-input').value.trim();
-      if (q) {{
-        window.location.href = SEARCH_URL.replace('{{}}', encodeURIComponent(q));
-      }}
-    }});
-
-    // Auto-focus search bar
-    document.getElementById('search-input').focus();
-  }})();
+window.AXIOM_SEARCH_TEMPLATE = __SEARCH_TEMPLATE__;
+(function () {
+  const clock = document.getElementById("clock");
+  const date = document.getElementById("date");
+  const greeting = document.getElementById("greeting");
+  function update() {
+    const now = new Date();
+    clock.textContent = new Intl.DateTimeFormat(undefined, {hour:"2-digit", minute:"2-digit"}).format(now);
+    date.textContent = new Intl.DateTimeFormat(undefined, {weekday:"long", month:"long", day:"numeric"}).format(now);
+    const hour = now.getHours();
+    greeting.textContent = hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
+  }
+  window.AXIOM_REFRESH_NEW_TAB = update;
+  update(); setInterval(update, 30000);
+})();
 </script>
 </body>
-</html>"""
+</html>'''
+    replacements = {
+        "__COLOR_SCHEME__": "light" if is_light else "dark",
+        "__TEXT__": colors["text"],
+        "__MUTED__": colors["muted"],
+        "__SURFACE__": colors["surface"],
+        "__SURFACE_HOVER__": colors["surface_hover"],
+        "__BORDER__": colors["border"],
+        "__ACCENT__": theme["accent"],
+        "__ACCENT_2__": theme["cyan"],
+        "__SHADOW__": colors["shadow"],
+        "__BACKGROUND__": background,
+        "__SCRIM__": colors["scrim"],
+        "__GRID__": theme["grid"],
+        "__CONTENT__": content,
+        "__SEARCH_TEMPLATE__": json.dumps(validate_search_url_template(search_url)),
+    }
+    for marker, value in replacements.items():
+        template = template.replace(marker, value)
+    return template

@@ -1,8 +1,10 @@
 from typing import Optional, Callable
 
-from PyQt6.QtCore import QObject, pyqtSignal, QUrl
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QUrl
+from PyQt6.QtGui import QColor
 from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
 from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWidgets import QWidget
 
 
 class _AxiomPage(QWebEnginePage):
@@ -33,6 +35,7 @@ class AxiomContentView(QWebEngineView):
     page_url_changed   = pyqtSignal(int, QUrl)  # tab_id, url
     page_load_finished = pyqtSignal(int, bool)  # tab_id, ok
     page_icon_changed  = pyqtSignal(int)         # tab_id
+    newtab_ready       = pyqtSignal(bool)
 
     # Emitted when the page requests a new tab (middle / Ctrl+click, _blank).
     # The main window must respond synchronously by calling accept_new_page().
@@ -48,6 +51,16 @@ class AxiomContentView(QWebEngineView):
         self._tab_id = tab_id
         self._profile = profile
         self._pending_new_page: Optional[QWebEnginePage] = None
+        self._newtab_pending = False
+        self._newtab_ready = False
+        # A hidden QWebEngineView can finish rendering before Chromium has a
+        # native surface to present into.  Re-activate that surface only after
+        # the view becomes current in the stack.  A view-owned timer makes the
+        # refresh safe when tabs are opened/switched in a tight burst.
+        self._surface_refresh_pass = 0
+        self._surface_refresh_timer = QTimer(self)
+        self._surface_refresh_timer.setSingleShot(True)
+        self._surface_refresh_timer.timeout.connect(self._refresh_surface)
         self._setup_page(profile)
         self._connect_signals()
 
@@ -55,6 +68,7 @@ class AxiomContentView(QWebEngineView):
 
     def _setup_page(self, profile: QWebEngineProfile) -> None:
         page = _AxiomPage(profile, self)
+        page.setBackgroundColor(QColor("#0C0C0E"))
         page.set_factory(self._on_new_page_requested)
         self.setPage(page)
 
@@ -91,6 +105,12 @@ class AxiomContentView(QWebEngineView):
         self.page_url_changed.emit(self._tab_id, url)
 
     def _on_load_finished(self, ok: bool) -> None:
+        if self._newtab_pending:
+            self._newtab_pending = False
+            self._newtab_ready = ok
+            self.newtab_ready.emit(ok)
+            if ok and self.isVisible():
+                self.activate_for_display()
         self.page_load_finished.emit(self._tab_id, ok)
 
     def _on_icon_changed(self) -> None:
@@ -99,13 +119,74 @@ class AxiomContentView(QWebEngineView):
     # ── Public API ────────────────────────────────────────────────────
 
     def navigate(self, url: str) -> None:
+        self._newtab_pending = False
+        self._newtab_ready = False
         self.load(QUrl(url))
+
+    def show_new_tab(self, html: str, base_url: QUrl, base_color: str) -> None:
+        """Load the dashboard against a theme-matched compositor background.
+
+        The main window may call this while the view is hidden.  Once loading
+        finishes the complete WebEngine view can be moved into a real tab,
+        avoiding a visible intermediate/skeleton page.
+        """
+        self.page().setBackgroundColor(QColor(base_color))
+        self._newtab_ready = False
+        self._newtab_pending = True
+        self.setHtml(html, base_url)
+
+    def rebind_tab_id(self, tab_id: int) -> None:
+        """Assign a prewarmed view to the tab that is about to display it."""
+        self._tab_id = tab_id
+
+    def activate_for_display(self) -> None:
+        """Make a hidden or resized WebEngine surface present its latest frame.
+
+        Qt can report a hidden page as fully loaded while its renderer has not
+        yet attached a frame sink to the visible widget.  This is most likely
+        during rapid Ctrl+T or panel resizing.  Keep prepared pages Active and
+        perform two compositor passes after the widget is actually visible.
+        """
+        self.resume()
+        self.page().setVisible(True)
+        self.setUpdatesEnabled(True)
+        self.update()
+        self._surface_refresh_pass = 0
+        self._surface_refresh_timer.start(0)
+
+    def _refresh_surface(self) -> None:
+        if not self.isVisible():
+            return
+
+        page = self.page()
+        page.setVisible(True)
+        self.update()
+
+        if self._newtab_ready:
+            # Toggling a no-op compositing layer asks Chromium for a fresh
+            # frame without reloading the dashboard or changing its layout.
+            page.runJavaScript(
+                "(() => {"
+                "const root = document.documentElement;"
+                "if (!root) return;"
+                "root.style.transform = 'translateZ(0)';"
+                "requestAnimationFrame(() => root.style.removeProperty('transform'));"
+                "})();"
+            )
+
+        self._surface_refresh_pass += 1
+        if self._surface_refresh_pass < 2:
+            self._surface_refresh_timer.start(48)
 
     def suspend(self) -> None:
         self.page().setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
 
     def resume(self) -> None:
         self.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)
+
+    @property
+    def newtab_is_ready(self) -> bool:
+        return self._newtab_ready
 
     @property
     def tab_id(self) -> int:

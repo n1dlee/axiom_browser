@@ -1,5 +1,5 @@
 """
-AXIOM Download Bar — Chrome-style download shelf at the bottom of the browser.
+ONCA Download Bar — Chrome-style download shelf at the bottom of the browser.
 Appears automatically when a download starts, updates in real-time,
 and provides Open / Show-in-folder actions when complete.
 """
@@ -18,9 +18,10 @@ from PyQt6.QtWidgets import (
 
 from ui.theme import (
     SURFACE_0, SURFACE_1, SURFACE_2, SURFACE_3,
-    BORDER_MED, BORDER_FAINT,
+    BORDER_MED, BORDER_FAINT, BORDER_STRONG,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    ACCENT, ACCENT_BRIGHT, SUCCESS, DANGER, FONT_FAMILY,
+    ACCENT, ACCENT_BRIGHT, CYAN, SUCCESS, DANGER, FONT_FAMILY,
+    adapt_qss, theme_tokens, _DEFAULT_CHROME_THEME,
 )
 
 _MAX_NAME_LEN = 22
@@ -29,7 +30,7 @@ _BAR_QSS = f"""
 /* Shelf container */
 QWidget#download-bar {{
     background: {SURFACE_0};
-    border-top: 1px solid {BORDER_MED};
+    border-top: 1px solid {BORDER_STRONG};
     min-height: 64px;
     max-height: 64px;
 }}
@@ -69,8 +70,8 @@ QPushButton#dl-dismiss-btn:hover {{
 /* ── Per-item card ─────────────────────────────────────────── */
 QWidget#dl-item {{
     background: {SURFACE_1};
-    border: 1px solid {BORDER_MED};
-    border-radius: 8px;
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 10px;
 }}
 
 QLabel#dl-filename {{
@@ -87,7 +88,7 @@ QLabel#dl-status {{
     background: transparent;
 }}
 QLabel#dl-done {{
-    color: {SUCCESS};
+    color: {CYAN};
     font-size: 10px;
     font-weight: 600;
     font-family: {FONT_FAMILY};
@@ -104,14 +105,15 @@ QLabel#dl-fail {{
 QProgressBar#dl-progress {{
     background: {SURFACE_2};
     border: none;
-    border-radius: 2px;
-    max-height: 3px;
-    min-height: 3px;
+    border-radius: 3px;
+    max-height: 4px;
+    min-height: 4px;
     text-align: center;
 }}
 QProgressBar#dl-progress::chunk {{
-    background: {ACCENT};
-    border-radius: 2px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {ACCENT}, stop:1 {CYAN});
+    border-radius: 3px;
 }}
 
 QPushButton#dl-action-btn {{
@@ -390,11 +392,23 @@ class AxiomDownloadBar(QWidget):
         super().__init__(parent)
         self.setObjectName("download-bar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._theme_name = _DEFAULT_CHROME_THEME
         self.setStyleSheet(_BAR_QSS)
         self.setFixedHeight(64)
         self._items: list[_DownloadItem] = []
         self._setup_ui()
         self.hide()
+
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        tokens = theme_tokens(theme_name)
+        self.setStyleSheet(adapt_qss(_BAR_QSS, theme_name))
+        self._scroll.setStyleSheet(
+            f"QScrollArea {{ background: {tokens['surface_0']}; border: none; }}"
+        )
+        self._item_container.setStyleSheet(
+            f"background: {tokens['surface_0']};"
+        )
 
     # ── Build ─────────────────────────────────────────────────────────
 

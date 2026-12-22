@@ -7,6 +7,8 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor, QWebEngineScript,
 )
 
+from system.brand import LEGACY_DATA_DIR
+
 _log = logging.getLogger(__name__)
 
 
@@ -15,7 +17,7 @@ def _profile_storage_path() -> str:
         base = os.environ.get("APPDATA", os.path.expanduser("~"))
     else:
         base = os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "Axiom", "profile")
+    return os.path.join(base, LEGACY_DATA_DIR, "profile")
 
 
 class BrowserEngine:
@@ -107,7 +109,7 @@ class BrowserEngine:
     var _blocked = function (op) {
         console.debug('[AXIOM] navigator.credentials.' + op + '() blocked.');
         return Promise.reject(
-            new DOMException('Passkeys are disabled in AXIOM.', 'NotAllowedError')
+            new DOMException('Passkeys are disabled in ONCA.', 'NotAllowedError')
         );
     };
     try {

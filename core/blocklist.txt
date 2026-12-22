@@ -1,4 +1,4 @@
-# AXIOM Browser — Domain Blocklist
+# ONCA Browser — Domain Blocklist
 # Version: 1
 # Updated: 2026-04-23
 # Sources: EasyList, EasyPrivacy, AdGuard DNS (well-known domains only)

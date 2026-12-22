@@ -47,6 +47,10 @@ class TabManager(QObject):
     def switch_to(self, tab_id: int) -> None:
         if tab_id not in self._tabs:
             return
+        if self._tabs[tab_id].suspended:
+            # An active tab must never remain discarded.  Keeping this
+            # invariant in the manager also covers non-UI callers.
+            self.resume_tab(tab_id)
         self._active_tab_id = tab_id
         self._tabs[tab_id].last_active = time.time()
         self.tab_switched.emit(tab_id)

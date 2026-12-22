@@ -1,5 +1,5 @@
 """
-AXIOM Browser — Windows installer
+ONCA Browser — Windows installer
 ===================================
 Run from the project root AFTER tools\\build.py succeeds:
 
@@ -7,10 +7,10 @@ Run from the project root AFTER tools\\build.py succeeds:
 
 What it does
 ------------
-1. Copies dist\\Axiom\\ → %LOCALAPPDATA%\\Programs\\Axiom\\
+1. Copies dist\\ONCA\\ → %LOCALAPPDATA%\\Programs\\ONCA\\
 2. Creates a Start Menu shortcut  (makes it findable via Windows search)
 3. Creates a Desktop shortcut
-4. Registers AXIOM in Add / Remove Programs (HKCU — no admin needed)
+4. Registers ONCA in Add / Remove Programs (HKCU — no admin needed)
 5. Writes an uninstaller batch file
 
 No administrator rights required — everything goes under HKCU / LOCALAPPDATA.
@@ -18,8 +18,8 @@ No administrator rights required — everything goes under HKCU / LOCALAPPDATA.
 To uninstall
 ------------
     .venv\\Scripts\\python.exe tools\\install.py --uninstall
-OR  Settings → Apps → AXIOM Browser → Uninstall
-OR  run %LOCALAPPDATA%\\Programs\\Axiom\\uninstall.bat
+OR  Settings → Apps → ONCA Browser → Uninstall
+OR  run %LOCALAPPDATA%\\Programs\\ONCA\\uninstall.bat
 """
 
 import argparse
@@ -37,22 +37,22 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 ROOT    = Path(__file__).resolve().parent.parent
-DIST    = ROOT / "dist" / "Axiom"
-APP_ID  = "Axiom.Browser.1"
-APP_NAME = "AXIOM Browser"
-APP_VER  = "1.0.0"
-APP_PUB  = "Axiom Project"
+DIST    = ROOT / "dist" / "ONCA"
+APP_ID  = "Onca.Browser.1"
+APP_NAME = "ONCA Browser"
+APP_VER  = "0.8.0"
+APP_PUB  = "ONCA Project"
 
 # Installation targets
 LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-INSTALL_DIR = LOCAL / "Programs" / "Axiom"
+INSTALL_DIR = LOCAL / "Programs" / "ONCA"
 START_MENU  = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) \
               / "Microsoft" / "Windows" / "Start Menu" / "Programs"
 DESKTOP     = Path.home() / "Desktop"
-EXE_PATH    = INSTALL_DIR / "Axiom.exe"
+EXE_PATH    = INSTALL_DIR / "ONCA.exe"
 
 # Registry key (HKCU — no admin required)
-UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomBrowser"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OncaBrowser"
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ def install() -> None:
     step("Creating Start Menu shortcut")
     START_MENU.mkdir(parents=True, exist_ok=True)
     lnk_start = START_MENU / f"{APP_NAME}.lnk"
-    make_shortcut(EXE_PATH, lnk_start, f"{APP_NAME} — fast, dark, private")
+    make_shortcut(EXE_PATH, lnk_start, f"{APP_NAME} — focused, extensible browser")
     print(f"  {lnk_start}")
 
     # 3. Desktop shortcut
@@ -155,7 +155,7 @@ def install() -> None:
     # 4. Registry
     step("Registering with Windows (Add/Remove Programs)")
     register_app()
-    print("  HKCU\\...\\Uninstall\\AxiomBrowser  ✓")
+    print("  HKCU\\...\\Uninstall\\OncaBrowser  ✓")
 
     # 5. Uninstaller
     write_uninstaller()
@@ -163,11 +163,11 @@ def install() -> None:
 
     step("Installation complete!")
     print(f"  Installed to : {INSTALL_DIR}")
-    print(f"  Launch via   : Windows Search → 'AXIOM'")
+    print(f"  Launch via   : Windows Search → 'ONCA'")
     print(f"  Or run       : {EXE_PATH}")
     print()
     print("  To uninstall:")
-    print("    Settings → Apps → AXIOM Browser → Uninstall")
+    print("    Settings → Apps → ONCA Browser → Uninstall")
     print(f"    — or — {INSTALL_DIR / 'uninstall.bat'}")
 
 
@@ -176,7 +176,7 @@ def install() -> None:
 # ---------------------------------------------------------------------------
 
 def uninstall() -> None:
-    step("Uninstalling AXIOM Browser")
+    step("Uninstalling ONCA Browser")
     errors = []
 
     for lnk in [
@@ -221,8 +221,8 @@ if __name__ == "__main__":
     if sys.platform != "win32":
         sys.exit("This installer is Windows-only.")
 
-    parser = argparse.ArgumentParser(description="AXIOM Browser installer")
-    parser.add_argument("--uninstall", action="store_true", help="Remove AXIOM Browser")
+    parser = argparse.ArgumentParser(description="ONCA Browser installer")
+    parser.add_argument("--uninstall", action="store_true", help="Remove ONCA Browser")
     args = parser.parse_args()
 
     if args.uninstall:

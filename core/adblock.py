@@ -1,5 +1,5 @@
 """
-AXIOM Adblock — domain-level request interceptor.
+ONCA Adblock — domain-level request interceptor.
 
 Blocklist loading order
 -----------------------

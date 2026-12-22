@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for AXIOM Browser.
+PyInstaller spec for ONCA Browser.
 
 Build command (from project root, inside .venv):
-    pyinstaller axiom.spec --noconfirm
+    pyinstaller axiom.spec --noconfirm  # produces dist/ONCA/ONCA.exe
 
-Output: dist/Axiom/Axiom.exe  (one-directory build)
+Output: dist/ONCA/ONCA.exe  (one-directory build)
 """
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
@@ -22,8 +22,8 @@ a = Analysis(
     binaries=[],
     datas=[
         # App assets
-        ("assets/axiom.png",       "assets"),
-        ("assets/axiom.ico",       "assets"),
+        ("assets/onca.png",        "assets"),
+        ("assets/onca.ico",        "assets"),
         # Adblock domain list
         ("core/blocklist.txt",     "core"),
     ],
@@ -34,6 +34,7 @@ a = Analysis(
         "PyQt6.QtWebChannel",
         "PyQt6.QtNetwork",
         "PyQt6.QtPrintSupport",
+        "PyQt6.QtSvg",
         "PyQt6.sip",
     ],
     hookspath=[],
@@ -67,7 +68,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,          # one-directory mode (required for WebEngine)
-    name="Axiom",
+    name="ONCA",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -78,7 +79,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="assets\\axiom.ico",
+    icon="assets\\onca.ico",
     version_file=None,
 )
 
@@ -94,5 +95,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Axiom",
+    name="ONCA",
 )

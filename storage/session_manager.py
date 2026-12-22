@@ -40,7 +40,9 @@ class SessionManager:
             # Nothing useful to save — leave any existing file in place so a
             # restart with an empty window doesn't wipe a good previous session.
             return
-        os.makedirs(os.path.dirname(self._path), exist_ok=True)
+        parent = os.path.dirname(self._path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         data = {
             "version": SCHEMA_VERSION,
             "tabs": [asdict(t) for t in tabs],
@@ -77,15 +79,25 @@ class SessionManager:
                 )
                 return None
 
-            tabs = [
-                TabSession(
-                    url=t["url"],
-                    title=t.get("title", ""),
-                    is_active=t.get("is_active", False),
+            raw_tabs = data.get("tabs", [])
+            if not isinstance(raw_tabs, list):
+                raise TypeError("session tabs must be a list")
+            tabs = []
+            for item in raw_tabs:
+                if not isinstance(item, dict):
+                    continue
+                url = item.get("url")
+                if not isinstance(url, str) or not url.strip():
+                    continue
+                title = item.get("title", "")
+                is_active = item.get("is_active", False)
+                tabs.append(
+                    TabSession(
+                        url=url.strip(),
+                        title=title if isinstance(title, str) else "",
+                        is_active=is_active if isinstance(is_active, bool) else False,
+                    )
                 )
-                for t in data.get("tabs", [])
-                if isinstance(t, dict) and t.get("url")
-            ]
             return tabs if tabs else None
 
         except (json.JSONDecodeError, KeyError, TypeError, OSError) as exc:

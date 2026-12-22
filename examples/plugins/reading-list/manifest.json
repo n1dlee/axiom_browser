@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "id": "com.axiom.reading-list",
+  "name": "Reading List",
+  "version": "1.0.0",
+  "description": "Save the current page to a simple local reading list.",
+  "entrypoint": "background.py",
+  "minimum_axiom_version": "0.2.0",
+  "permissions": ["tabs.read", "storage.local"],
+  "optional_permissions": [],
+  "contributes": {
+    "commands": [
+      {
+        "id": "save-page",
+        "title": "Save page to Reading List",
+        "description": "Store the active page for later"
+      }
+    ],
+    "side_panels": [
+      {"id": "reading-list", "title": "Reading List"}
+    ]
+  }
+}
+

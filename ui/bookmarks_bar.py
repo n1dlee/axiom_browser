@@ -15,38 +15,43 @@ from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QPushButton, QSizePolicy, QMenu, QInputDialog,
     QMessageBox,
 )
+from ui.theme import (
+    SURFACE_1, SURFACE_3, BORDER_MED, BORDER_FAINT,
+    TEXT_PRIMARY, TEXT_TERTIARY, ACCENT, adapt_qss, _DEFAULT_CHROME_THEME,
+)
+from ui.icons import shell_icon
 
 from storage.bookmarks_manager import Bookmark, BookmarkFolder, BookmarkItem
 
 MAX_CHIP_TITLE = 18
 _OVERFLOW_BTN_W = 34   # pixels reserved for the » button
 
-_MENU_QSS = """
-QMenu {
-    background: #111120;
-    border: 1px solid rgba(255,255,255,0.12);
+_MENU_QSS = f"""
+QMenu {{
+    background: {SURFACE_1};
+    border: 1px solid {BORDER_MED};
     border-radius: 8px;
     padding: 4px;
-    color: #F2F2F2;
+    color: {TEXT_PRIMARY};
     font-size: 12px;
-}
-QMenu::item {
+}}
+QMenu::item {{
     padding: 7px 22px 7px 12px;
     border-radius: 4px;
     background: transparent;
-}
-QMenu::item:selected {
-    background: #20203A;
-    color: #4F8EFF;
-}
-QMenu::item:disabled {
-    color: rgba(242,242,242,0.30);
-}
-QMenu::separator {
+}}
+QMenu::item:selected {{
+    background: {SURFACE_3};
+    color: {ACCENT};
+}}
+QMenu::item:disabled {{
+    color: {TEXT_TERTIARY};
+}}
+QMenu::separator {{
     height: 1px;
-    background: rgba(255,255,255,0.07);
+    background: {BORDER_FAINT};
     margin: 3px 8px;
-}
+}}
 """
 
 
@@ -77,6 +82,7 @@ class AxiomBookmarksBar(QWidget):
         super().__init__(parent)
         self.setObjectName("bookmarks-bar")
         self.setFixedHeight(30)
+        self._theme_name = _DEFAULT_CHROME_THEME
         self._chips: list[_Chip] = []
         self._hidden_items: list[BookmarkItem] = []
         self._setup_ui()
@@ -129,6 +135,12 @@ class AxiomBookmarksBar(QWidget):
     # Backward-compatible alias used by older call sites
     def add_bookmark(self, bm: Bookmark) -> None:
         self.add_item(bm)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+
+    def _menu_qss(self) -> str:
+        return adapt_qss(_MENU_QSS, self._theme_name)
 
     def remove_bookmark(self, url: str) -> None:
         for chip in list(self._chips):
@@ -204,20 +216,10 @@ class AxiomBookmarksBar(QWidget):
         btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         btn.setFixedHeight(24)
 
-        if bm.favicon_b64:
-            try:
-                raw = base64.b64decode(bm.favicon_b64)
-                pm = QPixmap()
-                pm.loadFromData(QByteArray(raw))
-                if not pm.isNull():
-                    btn.setIcon(QIcon(pm.scaled(
-                        14, 14,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )))
-                    btn.setIconSize(QSize(14, 14))
-            except Exception:
-                pass
+        icon = self._bookmark_icon(bm, 14)
+        if not icon.isNull():
+            btn.setIcon(icon)
+            btn.setIconSize(QSize(14, 14))
 
         url = bm.url
         btn.clicked.connect(lambda _, u=url: self.navigate_requested.emit(u))
@@ -228,13 +230,15 @@ class AxiomBookmarksBar(QWidget):
         return btn
 
     def _make_folder_btn(self, folder: BookmarkFolder) -> QPushButton:
-        label = "\U0001f4c1 " + self._truncate(folder.title) + " \u25be"
+        label = self._truncate(folder.title)
         btn = QPushButton(label)
         btn.setObjectName("bookmark-chip")
         btn.setToolTip(f"Folder: {folder.title}  ({len(folder.children)} items)")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         btn.setFixedHeight(24)
+        btn.setIcon(shell_icon("folder", TEXT_TERTIARY, 14))
+        btn.setIconSize(QSize(14, 14))
 
         btn.clicked.connect(lambda _, f=folder, b=btn: self._show_folder_dropdown(f, b))
         btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -248,11 +252,12 @@ class AxiomBookmarksBar(QWidget):
     def _show_folder_dropdown(self, folder: BookmarkFolder, btn: QPushButton) -> None:
         """Left-click on a folder chip — show its children."""
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
+        menu.setStyleSheet(self._menu_qss())
         if folder.children:
             for bm in folder.children:
                 act = QAction(self._truncate(bm.title or bm.url), self)
                 act.setToolTip(bm.url)
+                act.setIcon(self._bookmark_icon(bm, 16))
                 act.triggered.connect(lambda _, u=bm.url: self.navigate_requested.emit(u))
                 menu.addAction(act)
         else:
@@ -263,7 +268,7 @@ class AxiomBookmarksBar(QWidget):
 
     def _show_url_chip_menu(self, pos, url: str, btn: QPushButton) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
+        menu.setStyleSheet(self._menu_qss())
         open_act   = QAction("Open", self)
         remove_act = QAction("Remove bookmark", self)
         open_act.triggered.connect(lambda: self.navigate_requested.emit(url))
@@ -275,7 +280,7 @@ class AxiomBookmarksBar(QWidget):
 
     def _show_folder_chip_menu(self, pos, folder: BookmarkFolder, btn: QPushButton) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
+        menu.setStyleSheet(self._menu_qss())
         rename_act = QAction("Rename folder\u2026", self)
         delete_act = QAction("Delete folder", self)
         rename_act.triggered.connect(lambda: self._on_rename_folder(folder.title))
@@ -290,20 +295,23 @@ class AxiomBookmarksBar(QWidget):
         if not self._hidden_items:
             return
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
+        menu.setStyleSheet(self._menu_qss())
         for item in self._hidden_items:
             if isinstance(item, Bookmark):
                 act = QAction(self._truncate(item.title or item.url), self)
                 act.setToolTip(item.url)
+                act.setIcon(self._bookmark_icon(item, 16))
                 act.triggered.connect(lambda _, u=item.url: self.navigate_requested.emit(u))
                 menu.addAction(act)
             elif isinstance(item, BookmarkFolder):
-                sub = menu.addMenu("\U0001f4c1 " + self._truncate(item.title))
-                sub.setStyleSheet(_MENU_QSS)
+                sub = menu.addMenu(self._truncate(item.title))
+                sub.setIcon(shell_icon("folder", TEXT_TERTIARY, 16))
+                sub.setStyleSheet(self._menu_qss())
                 if item.children:
                     for bm in item.children:
                         act = QAction(self._truncate(bm.title or bm.url), self)
                         act.setToolTip(bm.url)
+                        act.setIcon(self._bookmark_icon(bm, 16))
                         act.triggered.connect(lambda _, u=bm.url: self.navigate_requested.emit(u))
                         sub.addAction(act)
                 else:
@@ -316,7 +324,7 @@ class AxiomBookmarksBar(QWidget):
     def _show_bar_context_menu(self, pos) -> None:
         """Right-click on empty bar area."""
         menu = QMenu(self)
-        menu.setStyleSheet(_MENU_QSS)
+        menu.setStyleSheet(self._menu_qss())
 
         add_act = QAction("Add current page", self)
         add_act.triggered.connect(self.add_bookmark_requested.emit)
@@ -333,7 +341,7 @@ class AxiomBookmarksBar(QWidget):
 
         if all_folders:
             folder_sub = menu.addMenu("Add current page to folder")
-            folder_sub.setStyleSheet(_MENU_QSS)
+            folder_sub.setStyleSheet(self._menu_qss())
             for folder in all_folders:
                 act = QAction(folder.title, self)
                 act.triggered.connect(
@@ -347,6 +355,25 @@ class AxiomBookmarksBar(QWidget):
         menu.addAction(new_folder_act)
 
         menu.exec(self.mapToGlobal(pos))
+
+    @staticmethod
+    def _bookmark_icon(bookmark: Bookmark, size: int) -> QIcon:
+        if not bookmark.favicon_b64:
+            return QIcon()
+        try:
+            raw = base64.b64decode(bookmark.favicon_b64, validate=True)
+            pixmap = QPixmap()
+            pixmap.loadFromData(QByteArray(raw))
+            if pixmap.isNull():
+                return QIcon()
+            return QIcon(pixmap.scaled(
+                size,
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
+        except (ValueError, TypeError):
+            return QIcon()
 
     # ── Folder action handlers ─────────────────────────────────────────
 

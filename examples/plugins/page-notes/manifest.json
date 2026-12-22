@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "id": "com.axiom.page-notes",
+  "name": "Page Notes",
+  "version": "1.0.0",
+  "description": "Attach a local note to the current page URL.",
+  "entrypoint": "background.py",
+  "minimum_axiom_version": "0.2.0",
+  "permissions": ["tabs.read", "storage.local"],
+  "optional_permissions": [],
+  "contributes": {
+    "commands": [
+      {
+        "id": "edit-note",
+        "title": "Edit note for this page",
+        "description": "Create or update a note associated with the active URL"
+      }
+    ],
+    "side_panels": [
+      {"id": "page-notes", "title": "Page Notes"}
+    ]
+  }
+}
+
