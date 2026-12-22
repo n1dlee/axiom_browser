@@ -19,6 +19,8 @@ import logging
 import os
 import base64
 import binascii
+import shutil
+import time
 from dataclasses import dataclass, asdict, field
 from html import escape as html_escape
 from html.parser import HTMLParser
@@ -282,26 +284,48 @@ class BookmarksManager:
     def __init__(self, path: str | None = None) -> None:
         self._path = path or _bookmarks_path()
         self._items: list[BookmarkItem] = []
+        self._original_unreadable = False
 
     # ── Persistence ───────────────────────────────────────────────────
 
+    @property
+    def original_unreadable(self) -> bool:
+        """Whether the list may lack bookmarks because its file was damaged."""
+        return self._original_unreadable
+
     def load(self) -> None:
+        self._original_unreadable = False
         try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if not isinstance(raw, list):
-                raise ValueError("bookmarks root must be a JSON array")
-            items: list[BookmarkItem] = []
-            for data in raw:
-                if not isinstance(data, dict):
-                    continue
-                item = _item_from_dict(data)
-                if isinstance(item, Bookmark) and not _is_safe_bookmark_url(item.url):
-                    continue
-                items.append(item)
-            self._items = items
-        except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
+            self._items = self._read(self._path)
+        except FileNotFoundError:
             self._items = []
+        except (OSError, ValueError) as exc:
+            _log.error("Bookmarks file is unreadable, trying the backup: %s", exc)
+            self._original_unreadable = True
+            self._items = self._read_backup()
+
+    @staticmethod
+    def _read(path: str) -> list[BookmarkItem]:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, list):
+            raise ValueError("bookmarks root must be a JSON array")
+        items: list[BookmarkItem] = []
+        for data in raw:
+            if not isinstance(data, dict):
+                continue
+            item = _item_from_dict(data)
+            if isinstance(item, Bookmark) and not _is_safe_bookmark_url(item.url):
+                continue
+            items.append(item)
+        return items
+
+    def _read_backup(self) -> list[BookmarkItem]:
+        try:
+            return self._read(self._path + ".bak")
+        except (OSError, ValueError) as exc:
+            _log.error("No usable bookmarks backup: %s", exc)
+            return []
 
     def save(self) -> None:
         try:
@@ -311,9 +335,21 @@ class BookmarksManager:
             tmp_path = self._path + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump([_item_to_dict(i) for i in self._items], f, indent=2)
+            self._keep_previous_file()
             os.replace(tmp_path, self._path)
         except OSError as exc:
             _log.error("Failed to save bookmarks: %s", exc)
+
+    def _keep_previous_file(self) -> None:
+        """Back up a good file; set a damaged one aside for manual recovery."""
+        if not os.path.exists(self._path):
+            return
+        if self._original_unreadable:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            os.replace(self._path, f"{self._path}.damaged-{stamp}")
+            self._original_unreadable = False
+        else:
+            shutil.copy2(self._path, self._path + ".bak")
 
     # ── Root-level queries ────────────────────────────────────────────
 

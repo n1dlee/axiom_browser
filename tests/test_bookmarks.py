@@ -229,3 +229,46 @@ def test_chrome_import_keeps_deeply_nested_links(tmp_path) -> None:
     assert [child.url for child in manager.get_folder("A").children] == [
         "https://deep.example"
     ]
+
+
+def _damaged_profile(tmp_path):
+    """Save two bookmarks one after another, then damage the file."""
+    path = tmp_path / "bookmarks.json"
+    manager = BookmarksManager(str(path))
+    manager.add("https://first.example", "First")
+    manager.add("https://second.example", "Second")
+    path.write_text('[{"type": "url", "url": "https://fir', encoding="utf-8")
+    return path
+
+
+def test_damaged_bookmarks_are_restored_from_the_backup(tmp_path) -> None:
+    manager = BookmarksManager(str(_damaged_profile(tmp_path)))
+    manager.load()
+
+    assert manager.original_unreadable is True
+    assert [item.url for item in manager.get_all()] == ["https://first.example"]
+
+
+def test_saving_never_overwrites_a_damaged_bookmarks_file(tmp_path) -> None:
+    path = _damaged_profile(tmp_path)
+    damaged = path.read_bytes()
+    manager = BookmarksManager(str(path))
+    manager.load()
+    manager.add("https://new.example", "New")
+
+    [kept] = tmp_path.glob("bookmarks.json.damaged-*")
+    assert kept.read_bytes() == damaged
+    reopened = BookmarksManager(str(path))
+    reopened.load()
+    assert reopened.original_unreadable is False
+    assert [item.url for item in reopened.get_all()] == [
+        "https://first.example", "https://new.example",
+    ]
+
+
+def test_missing_bookmarks_file_is_an_ordinary_empty_profile(tmp_path) -> None:
+    manager = BookmarksManager(str(tmp_path / "bookmarks.json"))
+    manager.load()
+
+    assert manager.original_unreadable is False
+    assert manager.get_all() == []

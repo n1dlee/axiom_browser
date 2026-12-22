@@ -45,7 +45,7 @@ three-way merge:
 The base snapshot is saved only after a result has been applied locally. It is
 used only for the same Drive file and only for sections that took part in the
 previous sync. After an account change, a missing remote file or a newly
-enabled section both sides are combined, so nothing is deleted. A section that
+enabled section, or when the local bookmarks file was damaged, both sides are combined, so nothing is deleted. A section that
 is switched off is neither uploaded nor changed in the cloud.
 
 History sync exchanges the newest 5,000 visits. Older visits stay on the device

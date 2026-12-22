@@ -9,7 +9,7 @@ from core.tab_manager import TabManager
 from plugins.manager import PluginManager
 from storage.bookmarks_manager import BookmarksManager
 from storage.history_manager import SYNC_WINDOW, HistoryManager
-from syncing.controller import LocalSyncAdapter
+from syncing.controller import LocalSyncAdapter, SyncController
 from syncing.engine import (
     SyncEngine, SyncStateStore, empty_document, merge_documents,
 )
@@ -382,6 +382,28 @@ def test_empty_bookmark_folder_survives_sync_until_it_is_deleted(tmp_path) -> No
     first.sync()
 
     assert first.bookmarks.get_folder_names() == []
+
+
+def test_damaged_bookmarks_file_does_not_erase_the_cloud(tmp_path, qapp) -> None:
+    transport = _FakeTransport()
+    device = _Device(tmp_path / "pc", transport)
+    device.bookmarks.add("https://mine.example", "Mine")
+    device.sync()
+
+    (tmp_path / "pc" / "bookmarks.json").write_text("{", encoding="utf-8")
+    device.bookmarks.load()
+    state = SyncStateStore(tmp_path / "pc" / "sync_state.json")
+    state.save(device.engine.state.load())
+    controller = SyncController(
+        device.settings, device.bookmarks, device.history, device.adapter.tabs,
+        device.adapter.plugins, data_dir=tmp_path / "pc",
+    )
+    controller.shutdown()
+    device.engine.state = state
+    device.sync()
+
+    assert _urls(transport.document) == {"https://mine.example"}
+    assert device.urls() == {"https://mine.example"}
 
 
 class _HttpResponse:

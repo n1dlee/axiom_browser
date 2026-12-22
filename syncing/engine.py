@@ -443,6 +443,14 @@ class SyncStateStore:
                 pass
             raise
 
+    def forget_section(self, section: str) -> None:
+        """Drop one section's merge base, so the next sync combines both sides."""
+        state = self.load()
+        known = state.get("base_sections")
+        if isinstance(known, list) and section in known:
+            state["base_sections"] = [name for name in known if name != section]
+            self.save(state)
+
     def device_id(self) -> str:
         state = self.load()
         value = state.get("device_id")

@@ -143,6 +143,9 @@ class SyncController(QObject):
         self.vault = OAuthVault(SecureJsonStore(root / "google_oauth.dpapi"))
         self.oauth = GoogleOAuthClient(self.vault)
         self.state = SyncStateStore(root / "sync_state.json")
+        if bookmarks.original_unreadable:
+            # Bookmarks lost with a damaged file must not count as deletions.
+            self.state.forget_section("bookmarks")
         self.transport = GoogleDriveTransport(self.oauth)
         self.engine = SyncEngine(self.state, self.transport)
         self.adapter = LocalSyncAdapter(

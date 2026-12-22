@@ -23,6 +23,7 @@ OR  run %LOCALAPPDATA%\\Programs\\ONCA\\uninstall.bat
 """
 
 import argparse
+import contextlib
 import io
 import os
 import shutil
@@ -54,10 +55,6 @@ EXE_PATH    = INSTALL_DIR / "ONCA.exe"
 # Registry key (HKCU — no admin required)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OncaBrowser"
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def step(msg: str) -> None:
     print(f"\n{'-' * 60}")
@@ -102,6 +99,9 @@ def write_uninstaller() -> None:
     """Write a simple batch-file uninstaller into the install directory."""
     bat = INSTALL_DIR / "uninstall.bat"
     content = f"""@echo off
+chcp 65001 >nul
+rem Leave the installation directory, or Windows refuses to remove it
+cd /d "%SystemRoot%"
 echo Uninstalling {APP_NAME}...
 
 rem Remove Start Menu shortcut
@@ -114,16 +114,12 @@ rem Remove registry entry
 reg delete "HKCU\\{UNINSTALL_KEY}" /f 2>nul
 
 rem Remove installation directory (self-deleting)
-start "" /b cmd /c "timeout /t 1 /nobreak >nul && rd /s /q \\"{INSTALL_DIR}\\""
+start "" /b cmd /c ""%SystemRoot%\\System32\\ping.exe" -n 3 127.0.0.1 >nul & rd /s /q "{INSTALL_DIR}""
 
 echo Done.
 """
     bat.write_text(content, encoding="utf-8")
 
-
-# ---------------------------------------------------------------------------
-# Install
-# ---------------------------------------------------------------------------
 
 def install() -> None:
     if not DIST.exists():
@@ -171,10 +167,6 @@ def install() -> None:
     print(f"    — or — {INSTALL_DIR / 'uninstall.bat'}")
 
 
-# ---------------------------------------------------------------------------
-# Uninstall
-# ---------------------------------------------------------------------------
-
 def uninstall() -> None:
     step("Uninstalling ONCA Browser")
     errors = []
@@ -190,10 +182,10 @@ def uninstall() -> None:
             errors.append(str(e))
 
     try:
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
-        print("  Registry entry removed")
-    except FileNotFoundError:
-        pass
+        # The entry is absent when ONCA was already unregistered.
+        with contextlib.suppress(FileNotFoundError):
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+            print("  Registry entry removed")
     except OSError as e:
         errors.append(str(e))
 
@@ -212,10 +204,6 @@ def uninstall() -> None:
     else:
         step("Uninstall complete.")
 
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     if sys.platform != "win32":
