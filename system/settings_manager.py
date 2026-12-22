@@ -34,16 +34,17 @@ DEFAULT_SETTINGS: dict = {
     "adblock_enabled": True,
     "theme": {
         "background_path": "",   # absolute path to a user-chosen image, empty = default gradient
-        "preset": "Quiet Graphite",
     },
     "zoom": {
         "default_factor": 1.0,
         "per_host": {},
     },
+    "newtab": {
+        "show_recent": True,
+    },
     "ui": {
-        "chrome_theme": "ONCA Oxblood",
-        "design_version": 3,
-        "sidebar_collapsed": False,
+        "chrome_theme": "Periwinkle",
+        "design_version": 4,
     },
     "sync": {
         "enabled": False,
@@ -62,7 +63,7 @@ _SYNC_SETTING_PATHS = (
     "search.engine_url",
     "bookmarks_bar_visible",
     "adblock_enabled",
-    "theme.preset",
+    "newtab.show_recent",
     "zoom.default_factor",
     "zoom.per_host",
     "ui.chrome_theme",
@@ -198,32 +199,25 @@ class SettingsManager:
 
     @staticmethod
     def _migrate_design(saved: dict) -> None:
-        """Move older profiles onto coherent visual defaults without data loss.
+        """Bring profiles from earlier designs to ONCA Midnight once.
 
-        Background images and functional preferences remain untouched.  Only
-        values responsible for preserving the legacy chrome are migrated.
+        Background images and functional preferences stay untouched.  A colour
+        theme chosen after the migration is respected.
         """
         ui = saved.get("ui")
         if not isinstance(ui, dict):
             ui = {}
             saved["ui"] = ui
         version = ui.get("design_version", 1)
-        if not isinstance(version, int):
-            version = 1
-        if version >= 3:
+        if isinstance(version, int) and version >= 4:
             return
-        if version < 2:
-            saved["bookmarks_bar_visible"] = False
-            theme = saved.get("theme")
-            if not isinstance(theme, dict):
-                theme = {}
-                saved["theme"] = theme
-            theme["preset"] = "Quiet Graphite"
-        # Indigo Blue was the implicit v2 default.  Migrate only that value;
-        # explicit alternative colour choices remain respected.
-        if ui.get("chrome_theme", "Indigo Blue") == "Indigo Blue":
-            ui["chrome_theme"] = "ONCA Oxblood"
-        ui["design_version"] = 3
+        ui["chrome_theme"] = "Periwinkle"
+        ui["design_version"] = 4
+        # These belonged to the old sidebar and new-tab presets.
+        ui.pop("sidebar_collapsed", None)
+        theme = saved.get("theme")
+        if isinstance(theme, dict):
+            theme.pop("preset", None)
 
     @staticmethod
     def _compatible_scalar_type(current: Any, value: Any) -> bool:

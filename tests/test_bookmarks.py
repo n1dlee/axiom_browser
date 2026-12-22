@@ -2,7 +2,6 @@ import base64
 import json
 
 from storage.bookmarks_manager import Bookmark, BookmarksManager
-from ui.newtab_page import generate_newtab_html
 
 
 def test_html_import_merge_into_existing_folder_is_persisted(tmp_path) -> None:
@@ -128,28 +127,6 @@ def test_malformed_bookmark_fields_do_not_discard_valid_entries(tmp_path) -> Non
     assert manager.get_folder("Folder").children[0].title == ""
 
 
-def test_newtab_escapes_titles_and_rejects_active_urls() -> None:
-    html = generate_newtab_html(
-        [Bookmark('javascript:alert(1)', '"<script>alert(2)</script>')]
-    )
-    assert 'href="#"' in html
-    assert "<script>alert(2)</script>" not in html
-    assert "&lt;script&gt;alert(2)" in html
-
-
-def test_newtab_falls_back_for_malformed_search_template() -> None:
-    html = generate_newtab_html([], search_url="https://search.example/?q={}&x={")
-    assert "https://www.google.com/search?q={}" in html
-
-
-def test_newtab_has_one_search_surface_and_reduced_motion_support() -> None:
-    html = generate_newtab_html([])
-    assert 'id="search-form"' not in html
-    assert 'type="text"' not in html
-    assert "Start typing in the address bar" in html
-    assert "prefers-reduced-motion" in html
-
-
 def test_bookmark_icon_update_persists_and_blank_update_does_not_erase(tmp_path) -> None:
     path = tmp_path / "bookmarks.json"
     manager = BookmarksManager(str(path))
@@ -178,16 +155,6 @@ def test_html_import_preserves_embedded_favicon(tmp_path) -> None:
     manager.import_from_html(str(source))
 
     assert manager.get_flat()[0].favicon_b64 == icon
-
-
-def test_newtab_renders_cached_favicon_and_exposes_live_update_key() -> None:
-    icon = base64.b64encode(b"cached icon").decode("ascii")
-    html = generate_newtab_html([
-        Bookmark("https://example.com/path", "Example", icon)
-    ])
-
-    assert f"data:image/png;base64,{icon}" in html
-    assert 'data-url="https://example.com/path"' in html
 
 
 def test_html_import_keeps_links_around_a_nested_folder(tmp_path) -> None:

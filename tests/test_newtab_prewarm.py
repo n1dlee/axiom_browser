@@ -2,17 +2,7 @@ from pytestqt.qtbot import QtBot
 
 from ui.content_view import AxiomContentView
 from ui.main_window import AxiomMainWindow
-from ui.newtab_page import generate_newtab_html
 from ui.newtab_widget import AxiomNewTabPage
-
-
-def test_newtab_html_exposes_clock_refresh_hook() -> None:
-    """Keep the standalone HTML renderer valid for compatibility/export."""
-    html = generate_newtab_html([])
-
-    assert "window.AXIOM_REFRESH_NEW_TAB = update" in html
-    assert "Opening a fresh workspace" not in html
-    assert "ONCA workspace" in html
 
 
 def test_new_tab_uses_native_surface_without_allocating_webengine(
@@ -37,7 +27,7 @@ def test_new_tab_uses_native_surface_without_allocating_webengine(
     window.close()
 
 
-def test_rapid_new_tabs_and_panel_resizes_never_create_hidden_renderers(
+def test_rapid_new_tabs_and_window_resizes_never_create_hidden_renderers(
     qtbot: QtBot,
 ) -> None:
     window = AxiomMainWindow()
@@ -51,8 +41,7 @@ def test_rapid_new_tabs_and_panel_resizes_never_create_hidden_renderers(
         active_id = window._tab_mgr.get_active_tab_id()
         assert active_id is not None
         created_ids.append(active_id)
-        window._panel_host.show_panel("history" if index % 2 else "downloads")
-        window._panel_host.close_panel()
+        window.resize(1000 + 10 * index, 700)
 
     for tab_id in created_ids:
         window._tab_mgr.switch_to(tab_id)

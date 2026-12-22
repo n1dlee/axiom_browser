@@ -8,7 +8,7 @@ extension platform. ONCA Sync can use Google OAuth and a private Drive
 The omnibox ranks local open tabs, bookmarks, and browsing
 history as you type; the typed query stays on-device until you choose to search.
 Saved sites receive cached favicons fetched directly from their own origin and
-shown consistently in the bookmarks bar and New Tab quick access.
+shown consistently in the bookmarks bar, bookmarks page, and history.
 
 ## Development
 
@@ -31,11 +31,11 @@ Page, `Ctrl+Tab` for tab cycling, `Ctrl++` / `Ctrl+-` for per-site zoom,
 `Ctrl+Shift+A` for open-tab search. The omnibox context menu also supports
 **Paste and go**.
 
-The workspace sidebar collapses to an accessible 56 px icon rail with
-`Ctrl+\`. New tabs use a native theme-matched first paint while Chromium
-prepares the dashboard, preventing the white loading flash on cold starts.
-The top-right toolbar includes a Google-session account menu and an ONCA
-control menu for tabs, history, downloads, printing, extensions, and settings.
+The window has one compact frame: tabs and window buttons on top, the address bar
+below. Bookmarks, history, downloads, extensions, and settings open as tabs from
+the new tab page, the toolbar, or the menu, and answer to `onca://` addresses such
+as `onca://settings`. `Ctrl+K` jumps to the search field. Color themes and the new
+tab background are under **Settings > Appearance**.
 
 Google connection setup, synced-data boundaries, conflict handling, and the
 preview-first Chrome importer are documented in
@@ -43,7 +43,7 @@ preview-first Chrome importer are documented in
 
 ## Extensions
 
-Open **Extensions** from the workspace rail and install a local extension folder.
+Open **Extensions** from the toolbar and install a local extension folder.
 Two development examples live under `examples/plugins/`. Extension code runs in
 a separate helper process and communicates with ONCA through bounded JSON
 messages. Local folder installation is developer mode; packages should only be

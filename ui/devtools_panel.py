@@ -5,8 +5,6 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QWidget, QVBoxLayout
 
-from ui.theme import SURFACE_1, SEPARATOR
-
 
 class AxiomDevToolsPanel(QWidget):
     """
@@ -31,12 +29,7 @@ class AxiomDevToolsPanel(QWidget):
         layout.setSpacing(0)
 
         self._placeholder = QWidget()
-        self._placeholder.setStyleSheet(f"background: {SURFACE_1}; border-top: 1px solid {SEPARATOR};")
         layout.addWidget(self._placeholder)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
 
     def open_for(self, profile: QWebEngineProfile, page: QWebEnginePage) -> None:
         """Attach DevTools to the given page and show the panel."""

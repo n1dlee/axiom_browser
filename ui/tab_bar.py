@@ -1,54 +1,61 @@
+"""Tab strip: brand mark, tabs, new-tab button and window controls."""
+
 from typing import Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal, Qt, QPoint, QSize, QRectF
-from PyQt6.QtGui import QIcon, QMouseEvent, QPainter
+from PyQt6.QtCore import QObject, QPoint, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QIcon, QMouseEvent
 from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QPushButton, QTabBar, QSizePolicy, QMenu,
+    QHBoxLayout, QSizePolicy, QStyle, QStyleOptionTab, QTabBar, QWidget,
 )
 
+from system.window_frame import FrameZone
+from ui.brand_surface import BrandMark
+from ui.controls import IconButton, ShellMenu, retint
 from ui.icons import shell_icon
-from ui.brand_surface import paint_onca_contours
-from ui.theme import (
-    ACCENT, BORDER_MED, SURFACE_1, SURFACE_3,
-    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    _DEFAULT_CHROME_THEME,
-)
+from ui.theme import _DEFAULT_CHROME_THEME, theme_tokens
+from ui.window_controls import WindowControls
 
 MAX_TITLE_LEN = 28
-
-# Dark context-menu style (matches ONCA theme)
-_MENU_QSS = f"""
-QMenu {{
-    background: {SURFACE_1};
-    border: 1px solid {BORDER_MED};
-    border-radius: 10px;
-    padding: 5px 0px;
-    color: {TEXT_PRIMARY};
-    font-size: 12px;
-}}
-QMenu::item {{
-    padding: 7px 20px;
-    border-radius: 5px;
-    margin: 1px 4px;
-    background: transparent;
-}}
-QMenu::item:selected {{
-    background: {SURFACE_3};
-    color: {TEXT_PRIMARY};
-}}
-QMenu::item:disabled {{
-    color: {TEXT_TERTIARY};
-}}
-QMenu::separator {{
-    height: 1px;
-    background: {BORDER_MED};
-    margin: 4px 8px;
-}}
-"""
+STRIP_HEIGHT = 46
+_MIN_TAB_WIDTH = 96
+_MAX_TAB_WIDTH = 240
+_TAB_ICON = 15
+_TAB_TOP = 6
+_NO_BREAK_SPACE = "\u00a0"
+_DEFAULT_ICON = "globe"
 
 
 class _ShellTabBar(QTabBar):
     empty_area_double_clicked = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tab_width = _MAX_TAB_WIDTH
+
+    def set_tab_width(self, width: int) -> None:
+        if width != self._tab_width:
+            self._tab_width = width
+            # Setting the icon size is the public way to invalidate tab layout.
+            self.setIconSize(self.iconSize())
+
+    def tabSizeHint(self, _index: int) -> QSize:
+        return QSize(self._tab_width, STRIP_HEIGHT)
+
+    def minimumTabSizeHint(self, _index: int) -> QSize:
+        return QSize(_MIN_TAB_WIDTH, STRIP_HEIGHT)
+
+    def initStyleOption(self, option: QStyleOptionTab, index: int) -> None:
+        super().initStyleOption(option, index)
+        # Styled tabs always centre their text; padding it on the right with
+        # no-break spaces starts every title next to its icon.
+        area = self.style().subElementRect(
+            QStyle.SubElement.SE_TabBarTabText, option, self
+        ).width()
+        metrics = option.fontMetrics
+        spare = area - metrics.horizontalAdvance(option.text)
+        option.text += _NO_BREAK_SPACE * max(
+            0, spare // metrics.horizontalAdvance(_NO_BREAK_SPACE)
+        )
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if (
@@ -74,178 +81,118 @@ class AxiomTabBar(QWidget):
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.setObjectName("tab-strip")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(44)
+        self.setFixedHeight(STRIP_HEIGHT)
         self._theme_name = _DEFAULT_CHROME_THEME
         self._programmatic_change = False
+        # Tabs without a site icon, by the name of the shell icon they show.
+        self._shell_icons: dict[int, str] = {}
         self._setup_ui()
         self._connect_signals()
 
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setContentsMargins(23, 0, 8, 0)
         layout.setSpacing(0)
+
+        self._brand = BrandMark()
 
         self._tab_bar = _ShellTabBar()
         self._tab_bar.setAccessibleName("Open tabs")
-        self._tab_bar.setTabsClosable(True)
         self._tab_bar.setMovable(True)
         self._tab_bar.setExpanding(False)
         self._tab_bar.setUsesScrollButtons(True)
         self._tab_bar.setDrawBase(False)
         self._tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
+        self._tab_bar.setIconSize(QSize(_TAB_ICON, _TAB_ICON))
         # Keep the strip only as wide as its tabs so the new-tab control
         # follows the last visible tab.  ``Preferred`` still lets Qt shrink
         # the strip and expose its scroll buttons when tabs exceed the window.
         self._tab_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._tab_bar.setFixedHeight(44)
+        self._tab_bar.setFixedHeight(STRIP_HEIGHT)
         self._tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._apply_tab_styles()
 
-        self._new_btn = QPushButton()
-        self._new_btn.setObjectName("new-tab-btn")
-        self._new_btn.setFixedSize(32, 32)
-        self._new_btn.setIcon(shell_icon("plus", TEXT_SECONDARY))
-        self._new_btn.setIconSize(QSize(18, 18))
-        self._new_btn.setAccessibleName("New tab")
-        self._new_btn.setToolTip("New tab  (Ctrl+T)")
-        self._new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._new_btn = IconButton(
+            "plus", "New tab", "Ctrl+T", object_name="new-tab-btn", role="text_muted"
+        )
+        self.window_controls = WindowControls()
+        self.window_controls.hide()
 
+        layout.addWidget(self._brand)
+        layout.addSpacing(25)
         layout.addWidget(self._tab_bar, 0)
         layout.addSpacing(4)
         layout.addWidget(self._new_btn, 0)
         layout.addStretch(1)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        paint_onca_contours(
-            painter, QRectF(self.rect()), self._theme_name, variant="strip"
-        )
-
-    def _apply_tab_styles(self, theme_name: str = _DEFAULT_CHROME_THEME) -> None:
-        from ui.theme import (
-            SURFACE_2, SURFACE_3, SURFACE_ACTIVE, TEXT_PRIMARY, TEXT_SECONDARY,
-            CYAN, BORDER_STRONG, DANGER_DIM, FONT_FAMILY, adapt_qss,
-        )
-        qss = f"""
-QTabBar {{
-    background: transparent;
-    border: none;
-}}
-QTabBar::tab {{
-    background: transparent;
-    color: {TEXT_SECONDARY};
-    padding: 0px 18px;
-    min-width: 128px;
-    max-width: 240px;
-    min-height: 32px;
-    max-height: 32px;
-    font-size: 12px;
-    font-family: {FONT_FAMILY};
-    font-weight: 400;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    margin: 5px 2px;
-}}
-QTabBar::tab:selected {{
-    background: {SURFACE_2};
-    color: {TEXT_PRIMARY};
-    border: 1px solid {BORDER_STRONG};
-    font-weight: 500;
-}}
-QTabBar::tab:hover:!selected {{
-    background: {SURFACE_3};
-    color: {TEXT_PRIMARY};
-    border: 1px solid {BORDER_STRONG};
-}}
-QTabBar::close-button {{
-    subcontrol-position: right;
-    width: 13px;
-    height: 13px;
-    margin-right: 3px;
-    border-radius: 6px;
-}}
-QTabBar::close-button:hover {{
-    background: {DANGER_DIM};
-}}
-"""
-        self._tab_bar.setStyleSheet(adapt_qss(qss, theme_name))
+        layout.addSpacing(24)
+        layout.addWidget(self.window_controls)
 
     def _connect_signals(self) -> None:
-        def _on_current_changed(index: int) -> None:
-            if self._programmatic_change:
-                return
-            tab_id = self._tab_bar.tabData(index)
-            if tab_id is not None:
-                self.tab_changed.emit(tab_id)
-
-        def _on_close_requested(index: int) -> None:
-            tab_id = self._tab_bar.tabData(index)
-            if tab_id is not None:
-                self.tab_close_requested.emit(tab_id)
-
-        self._tab_bar.currentChanged.connect(_on_current_changed)
-        self._tab_bar.tabCloseRequested.connect(_on_close_requested)
+        self._tab_bar.currentChanged.connect(self._on_current_changed)
         self._tab_bar.customContextMenuRequested.connect(self._on_tab_context_menu)
         self._tab_bar.empty_area_double_clicked.connect(self.new_tab_requested)
         self._new_btn.clicked.connect(self.new_tab_requested)
 
-    # ------------------------------------------------------------------
-    # Right-click context menu
-    # ------------------------------------------------------------------
+    def _on_current_changed(self, index: int) -> None:
+        if self._programmatic_change:
+            return
+        tab_id = self._tab_bar.tabData(index)
+        if tab_id is not None:
+            self.tab_changed.emit(tab_id)
 
     def _on_tab_context_menu(self, pos: QPoint) -> None:
         index = self._tab_bar.tabAt(pos)
-        if index < 0:
-            return
-        tab_id = self._tab_bar.tabData(index)
+        tab_id = self._tab_bar.tabData(index) if index >= 0 else None
         if tab_id is None:
             return
-
         total_tabs = self._tab_bar.count()
-        is_last = (index == total_tabs - 1)
 
-        menu = QMenu(self._tab_bar)
-        menu.setStyleSheet(_MENU_QSS)
-
-        dup_act = menu.addAction("Duplicate Tab")
+        menu = ShellMenu(self)
+        duplicate = menu.addAction("Duplicate tab")
         menu.addSeparator()
-        close_act = menu.addAction("Close Tab")
-        close_others_act = menu.addAction("Close Other Tabs")
-        close_right_act  = menu.addAction("Close Tabs to the Right")
+        close = menu.addAction("Close tab")
+        close_others = menu.addAction("Close other tabs")
+        close_right = menu.addAction("Close tabs to the right")
+        close_others.setEnabled(total_tabs > 1)
+        close_right.setEnabled(index < total_tabs - 1)
 
-        # Disable when not applicable
-        if total_tabs <= 1:
-            close_others_act.setEnabled(False)
-        if is_last:
-            close_right_act.setEnabled(False)
-
-        action = menu.exec(self._tab_bar.mapToGlobal(pos))
-        if action is None:
-            return
-        if action == dup_act:
-            self.tab_duplicate_requested.emit(tab_id)
-        elif action == close_act:
-            self.tab_close_requested.emit(tab_id)
-        elif action == close_others_act:
-            self.tab_close_others_requested.emit(tab_id)
-        elif action == close_right_act:
-            self.tab_close_right_requested.emit(tab_id)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+        requests = {
+            duplicate: self.tab_duplicate_requested,
+            close: self.tab_close_requested,
+            close_others: self.tab_close_others_requested,
+            close_right: self.tab_close_right_requested,
+        }
+        chosen = menu.exec(self._tab_bar.mapToGlobal(pos))
+        if chosen in requests:
+            requests[chosen].emit(tab_id)
 
     def add_tab(self, tab_id: int, title: str) -> None:
         index = self._tab_bar.addTab(self._truncate(title))
         self._tab_bar.setTabData(index, tab_id)
         self._tab_bar.setTabToolTip(index, title)
+        close = IconButton(
+            "stop", "Close tab", object_name="tab-close", size=QSize(22, 22),
+            icon_size=13, theme_name=self._theme_name,
+        )
+        close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close.clicked.connect(lambda: self.tab_close_requested.emit(tab_id))
+        # Qt centres the button in the whole strip, while a tab starts lower.
+        holder = QWidget()
+        holder_layout = QHBoxLayout(holder)
+        holder_layout.setContentsMargins(0, _TAB_TOP, 10, 0)
+        holder_layout.addWidget(close)
+        holder.setFixedSize(32, 22 + _TAB_TOP)
+        self._tab_bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, holder)
+        self.set_shell_icon(tab_id, _DEFAULT_ICON)
+        self._fit_tabs()
 
     def remove_tab(self, tab_id: int) -> None:
         index = self._find_index(tab_id)
+        self._shell_icons.pop(tab_id, None)
         if index >= 0:
             self._tab_bar.removeTab(index)
+            self._fit_tabs()
 
     def update_tab_title(self, tab_id: int, title: str) -> None:
         index = self._find_index(tab_id)
@@ -254,9 +201,19 @@ QTabBar::close-button:hover {{
             self._tab_bar.setTabToolTip(index, title)
 
     def update_tab_icon(self, tab_id: int, icon: QIcon) -> None:
+        """Show a site's own icon."""
         index = self._find_index(tab_id)
         if index >= 0:
+            self._shell_icons.pop(tab_id, None)
             self._tab_bar.setTabIcon(index, icon)
+
+    def set_shell_icon(self, tab_id: int, name: str) -> None:
+        """Show an ONCA icon in the accent colour."""
+        index = self._find_index(tab_id)
+        if index >= 0:
+            self._shell_icons[tab_id] = name
+            accent = theme_tokens(self._theme_name)["accent"]
+            self._tab_bar.setTabIcon(index, shell_icon(name, accent, _TAB_ICON))
 
     def set_active_tab(self, tab_id: int) -> None:
         index = self._find_index(tab_id)
@@ -269,41 +226,59 @@ QTabBar::close-button:hover {{
 
     def apply_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
-        self._apply_tab_styles(theme_name)
-        self.update()
+        self._brand.apply_theme(theme_name)
+        retint(self, theme_name)
+        for tab_id, name in tuple(self._shell_icons.items()):
+            self.set_shell_icon(tab_id, name)
+
+    def frame_zone(self, pos: QPoint) -> FrameZone:
+        """Tell which part of the strip acts as the window's title bar."""
+        if self.window_controls.is_maximize_at(self.mapToGlobal(pos)):
+            return FrameZone.MAXIMIZE
+        target = self.childAt(pos)
+        if target is None or target is self._brand or target is self.window_controls:
+            return FrameZone.CAPTION
+        if target is self._tab_bar:
+            on_tab = self._tab_bar.tabAt(self._tab_bar.mapFrom(self, pos)) >= 0
+            return FrameZone.CONTENT if on_tab else FrameZone.CAPTION
+        return FrameZone.CONTENT
 
     def get_tab_ids_after(self, tab_id: int) -> list[int]:
         """Return all tab IDs that appear after tab_id in the tab strip."""
-        index = self._find_index(tab_id)
-        if index < 0:
-            return []
-        result = []
-        for i in range(index + 1, self._tab_bar.count()):
-            tid = self._tab_bar.tabData(i)
-            if tid is not None:
-                result.append(tid)
-        return result
-
-    def get_all_tab_ids(self) -> list[int]:
-        """Return all tab IDs in display order."""
-        return [
-            self._tab_bar.tabData(i)
-            for i in range(self._tab_bar.count())
-            if self._tab_bar.tabData(i) is not None
-        ]
+        ids = self.tab_ids()
+        return ids[ids.index(tab_id) + 1:] if tab_id in ids else []
 
     def tab_ids(self) -> list[int]:
+        """Return all tab IDs in display order."""
         return [
             self._tab_bar.tabData(index)
             for index in range(self._tab_bar.count())
             if self._tab_bar.tabData(index) is not None
         ]
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_tabs()
+
+    def _fit_tabs(self) -> None:
+        """Shrink tabs together before the strip starts to scroll."""
+        count = self._tab_bar.count()
+        if not count:
+            return
+        margins = self.layout().contentsMargins()
+        taken = margins.left() + margins.right() + self._brand.sizeHint().width()
+        taken += 25 + 4 + self._new_btn.width() + 24
+        if not self.window_controls.isHidden():
+            taken += self.window_controls.sizeHint().width()
+        width = (self.width() - taken) // count
+        self._tab_bar.set_tab_width(max(_MIN_TAB_WIDTH, min(width, _MAX_TAB_WIDTH)))
+
     def _find_index(self, tab_id: int) -> int:
-        for i in range(self._tab_bar.count()):
-            if self._tab_bar.tabData(i) == tab_id:
-                return i
+        for index in range(self._tab_bar.count()):
+            if self._tab_bar.tabData(index) == tab_id:
+                return index
         return -1
 
-    def _truncate(self, title: str) -> str:
+    @staticmethod
+    def _truncate(title: str) -> str:
         return title[:MAX_TITLE_LEN] + "…" if len(title) > MAX_TITLE_LEN else title

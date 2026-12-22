@@ -1,200 +1,32 @@
-"""
-ONCA Download Bar — Chrome-style download shelf at the bottom of the browser.
-Appears automatically when a download starts, updates in real-time,
-and provides Open / Show-in-folder actions when complete.
-"""
-import os
-import sys
-import subprocess
-import time
-from typing import Optional
+"""Download shelf at the bottom of the browser.
 
-from PyQt6.QtCore import pyqtSignal, Qt, QTimer
+Appears when a download starts, follows its progress and offers to open the
+finished file or its folder.
+"""
+
+import os
+import time
+
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest
 from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-    QProgressBar, QScrollArea, QSizePolicy, QFrame,
+    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from ui.theme import (
-    SURFACE_0, SURFACE_1, SURFACE_2, SURFACE_3,
-    BORDER_MED, BORDER_FAINT, BORDER_STRONG,
-    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    ACCENT, ACCENT_BRIGHT, CYAN, SUCCESS, DANGER, FONT_FAMILY,
-    adapt_qss, theme_tokens, _DEFAULT_CHROME_THEME,
-)
+from system.file_opener import open_file, show_in_folder
+from ui.controls import ElidedLabel, IconButton, TextIconButton, repolish, retint
+from ui.theme import _DEFAULT_CHROME_THEME
 
-_MAX_NAME_LEN = 22
-
-_BAR_QSS = f"""
-/* Shelf container */
-QWidget#download-bar {{
-    background: {SURFACE_0};
-    border-top: 1px solid {BORDER_STRONG};
-    min-height: 64px;
-    max-height: 64px;
-}}
-
-/* Left "Downloads" link */
-QPushButton#dl-link-btn {{
-    background: transparent;
-    border: none;
-    color: {TEXT_SECONDARY};
-    font-size: 11px;
-    font-family: {FONT_FAMILY};
-    padding: 0 10px;
-    min-width: 80px;
-    text-align: center;
-}}
-QPushButton#dl-link-btn:hover {{
-    color: {ACCENT};
-}}
-
-/* Dismiss bar button */
-QPushButton#dl-dismiss-btn {{
-    background: transparent;
-    border: none;
-    color: {TEXT_TERTIARY};
-    font-size: 14px;
-    min-width: 28px;
-    max-width: 28px;
-    min-height: 28px;
-    max-height: 28px;
-    border-radius: 6px;
-}}
-QPushButton#dl-dismiss-btn:hover {{
-    background: {SURFACE_2};
-    color: {TEXT_PRIMARY};
-}}
-
-/* ── Per-item card ─────────────────────────────────────────── */
-QWidget#dl-item {{
-    background: {SURFACE_1};
-    border: 1px solid {BORDER_STRONG};
-    border-radius: 10px;
-}}
-
-QLabel#dl-filename {{
-    color: {TEXT_PRIMARY};
-    font-size: 12px;
-    font-weight: 500;
-    font-family: {FONT_FAMILY};
-    background: transparent;
-}}
-QLabel#dl-status {{
-    color: {TEXT_SECONDARY};
-    font-size: 10px;
-    font-family: {FONT_FAMILY};
-    background: transparent;
-}}
-QLabel#dl-done {{
-    color: {CYAN};
-    font-size: 10px;
-    font-weight: 600;
-    font-family: {FONT_FAMILY};
-    background: transparent;
-}}
-QLabel#dl-fail {{
-    color: {DANGER};
-    font-size: 10px;
-    font-weight: 600;
-    font-family: {FONT_FAMILY};
-    background: transparent;
-}}
-
-QProgressBar#dl-progress {{
-    background: {SURFACE_2};
-    border: none;
-    border-radius: 3px;
-    max-height: 4px;
-    min-height: 4px;
-    text-align: center;
-}}
-QProgressBar#dl-progress::chunk {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 {ACCENT}, stop:1 {CYAN});
-    border-radius: 3px;
-}}
-
-QPushButton#dl-action-btn {{
-    background: transparent;
-    border: none;
-    color: {ACCENT};
-    font-size: 10px;
-    font-family: {FONT_FAMILY};
-    padding: 0 4px;
-    min-height: 18px;
-}}
-QPushButton#dl-action-btn:hover {{
-    color: {ACCENT_BRIGHT};
-    text-decoration: underline;
-}}
-QPushButton#dl-cancel-btn {{
-    background: transparent;
-    border: none;
-    color: {TEXT_TERTIARY};
-    font-size: 11px;
-    min-width: 18px;
-    max-width: 18px;
-    min-height: 18px;
-    max-height: 18px;
-    border-radius: 4px;
-}}
-QPushButton#dl-cancel-btn:hover {{
-    background: rgba(255,59,92,0.15);
-    color: {DANGER};
-}}
-
-/* Left vertical divider before dismiss area */
-QFrame#dl-vline {{
-    background: {BORDER_MED};
-    max-width: 1px;
-    border: none;
-}}
-"""
+_BAR_HEIGHT = 70
 
 
-def _fmt_bytes(n: int) -> str:
+def format_bytes(size: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024:
-            return f"{n:.0f} {unit}"
-        n //= 1024
-    return f"{n:.1f} GB"
+        if size < 1024:
+            return f"{size:.0f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
 
-
-def _fmt_speed(bps: float) -> str:
-    return _fmt_bytes(int(bps)) + "/s"
-
-
-def _open_file(path: str) -> None:
-    if not os.path.exists(path):
-        return
-    if sys.platform == "win32":
-        os.startfile(path)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
-
-
-def _show_in_folder(path: str) -> None:
-    folder = os.path.dirname(path) if os.path.exists(path) else path
-    if not os.path.isdir(folder):
-        return
-    if sys.platform == "win32":
-        if os.path.exists(path):
-            subprocess.Popen(["explorer", "/select,", path])
-        else:
-            os.startfile(folder)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", path])
-    else:
-        subprocess.Popen(["xdg-open", folder])
-
-
-# ---------------------------------------------------------------------------
-# Individual download item card
-# ---------------------------------------------------------------------------
 
 class _DownloadItem(QWidget):
     """A single download card inside the shelf."""
@@ -206,7 +38,7 @@ class _DownloadItem(QWidget):
     def __init__(self, download: QWebEngineDownloadRequest, parent=None):
         super().__init__(parent)
         self.setObjectName("dl-item")
-        self.setFixedSize(230, 52)
+        self.setFixedSize(250, 56)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self._dl = download
@@ -226,8 +58,6 @@ class _DownloadItem(QWidget):
         self._speed_timer.timeout.connect(self._recalc_speed)
         self._speed_timer.start()
 
-    # ── Build UI ──────────────────────────────────────────────────────
-
     def _build(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 6, 6, 6)
@@ -237,17 +67,13 @@ class _DownloadItem(QWidget):
         top = QHBoxLayout()
         top.setSpacing(4)
 
-        name = self._dl.downloadFileName()
-        if len(name) > _MAX_NAME_LEN:
-            name = name[:_MAX_NAME_LEN - 1] + "…"
-        self._name_lbl = QLabel(name)
-        self._name_lbl.setObjectName("dl-filename")
+        self._name_lbl = ElidedLabel(self._dl.downloadFileName(), "dl-filename")
         self._name_lbl.setToolTip(self._dl.downloadFileName())
         top.addWidget(self._name_lbl, 1)
 
-        self._close_btn = QPushButton("✕")
-        self._close_btn.setObjectName("dl-cancel-btn")
-        self._close_btn.setToolTip("Cancel / dismiss")
+        self._close_btn = IconButton(
+            "stop", "Cancel download", object_name="tab-close", size=QSize(20, 20), icon_size=12
+        )
         self._close_btn.clicked.connect(self._on_close)
         top.addWidget(self._close_btn)
 
@@ -274,25 +100,21 @@ class _DownloadItem(QWidget):
         self._open_btn = QPushButton("Open")
         self._open_btn.setObjectName("dl-action-btn")
         self._open_btn.hide()
-        self._open_btn.clicked.connect(lambda: _open_file(self._save_path))
+        self._open_btn.clicked.connect(lambda: open_file(self._save_path))
 
         self._folder_btn = QPushButton("Folder")
         self._folder_btn.setObjectName("dl-action-btn")
         self._folder_btn.hide()
-        self._folder_btn.clicked.connect(lambda: _show_in_folder(self._save_path))
+        self._folder_btn.clicked.connect(lambda: show_in_folder(self._save_path))
 
         bot.addWidget(self._open_btn)
         bot.addWidget(self._folder_btn)
         root.addLayout(bot)
 
-    # ── Signals ───────────────────────────────────────────────────────
-
     def _connect(self) -> None:
         self._dl.receivedBytesChanged.connect(self._on_progress)
         self._dl.totalBytesChanged.connect(self._on_progress)
         self._dl.isFinishedChanged.connect(self._on_finished)
-
-    # ── Slots ─────────────────────────────────────────────────────────
 
     def _on_progress(self) -> None:
         received = self._dl.receivedBytes()
@@ -308,16 +130,16 @@ class _DownloadItem(QWidget):
 
         # Update status text
         if self._speed > 0:
-            speed_str = f"{_fmt_speed(self._speed)}  ·  "
+            speed_str = f"{format_bytes(self._speed)}/s  ·  "
         else:
             speed_str = ""
 
         if total > 0:
             self._status_lbl.setText(
-                f"{speed_str}{_fmt_bytes(received)} / {_fmt_bytes(total)}"
+                f"{speed_str}{format_bytes(received)} / {format_bytes(total)}"
             )
         else:
-            self._status_lbl.setText(f"{speed_str}{_fmt_bytes(received)}")
+            self._status_lbl.setText(f"{speed_str}{format_bytes(received)}")
 
     def _recalc_speed(self) -> None:
         now = time.monotonic()
@@ -338,11 +160,7 @@ class _DownloadItem(QWidget):
         state = self._dl.state()
         if state == self._DownloadState.DownloadCompleted:
             self._progress.setValue(100)
-            self._status_lbl.setObjectName("dl-done")
-            self._status_lbl.setText(f"✓  {_fmt_bytes(self._dl.receivedBytes())}")
-            self._status_lbl.style().unpolish(self._status_lbl)
-            self._status_lbl.style().polish(self._status_lbl)
-            self._close_btn.setToolTip("Dismiss")
+            self._set_outcome("dl-done", f"Done  ·  {format_bytes(self._dl.receivedBytes())}")
             self._open_btn.show()
             self._folder_btn.show()
 
@@ -351,22 +169,24 @@ class _DownloadItem(QWidget):
 
         elif state == self._DownloadState.DownloadCancelled:
             self._progress.setValue(0)
-            self._status_lbl.setObjectName("dl-fail")
-            self._status_lbl.setText("Cancelled")
-            self._status_lbl.style().unpolish(self._status_lbl)
-            self._status_lbl.style().polish(self._status_lbl)
+            self._set_outcome("dl-fail", "Cancelled")
             QTimer.singleShot(3_000, self._auto_dismiss)
 
         else:  # DownloadInterrupted
             self._progress.setValue(0)
-            self._status_lbl.setObjectName("dl-fail")
-            self._status_lbl.setText("Failed")
-            self._status_lbl.style().unpolish(self._status_lbl)
-            self._status_lbl.style().polish(self._status_lbl)
+            self._set_outcome("dl-fail", "Failed")
+
+    def _set_outcome(self, object_name: str, text: str) -> None:
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.setText(text)
+        repolish(self._status_lbl)
+        self._close_btn.set_label("Dismiss")
+
+    def is_running(self) -> bool:
+        return self._dl.state() == self._DownloadState.DownloadInProgress
 
     def _on_close(self) -> None:
-        state = self._dl.state()
-        if state == self._DownloadState.DownloadInProgress:
+        if self.is_running():
             self._dl.cancel()
         self.remove_me.emit(self)
 
@@ -375,16 +195,8 @@ class _DownloadItem(QWidget):
         self.remove_me.emit(self)
 
 
-# ---------------------------------------------------------------------------
-# Download shelf (the bar itself)
-# ---------------------------------------------------------------------------
-
 class AxiomDownloadBar(QWidget):
-    """
-    Horizontal shelf that sits at the bottom of the browser area.
-    Call `add_download()` to register a QWebEngineDownloadRequest.
-    The bar shows itself automatically and hides when all items are gone.
-    """
+    """Horizontal shelf of downloads that hides once it is empty."""
 
     open_downloads_page = pyqtSignal()
 
@@ -392,118 +204,67 @@ class AxiomDownloadBar(QWidget):
         super().__init__(parent)
         self.setObjectName("download-bar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedHeight(_BAR_HEIGHT)
         self._theme_name = _DEFAULT_CHROME_THEME
-        self.setStyleSheet(_BAR_QSS)
-        self.setFixedHeight(64)
         self._items: list[_DownloadItem] = []
         self._setup_ui()
         self.hide()
 
     def apply_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
-        tokens = theme_tokens(theme_name)
-        self.setStyleSheet(adapt_qss(_BAR_QSS, theme_name))
-        self._scroll.setStyleSheet(
-            f"QScrollArea {{ background: {tokens['surface_0']}; border: none; }}"
-        )
-        self._item_container.setStyleSheet(
-            f"background: {tokens['surface_0']};"
-        )
-
-    # ── Build ─────────────────────────────────────────────────────────
+        retint(self, theme_name)
 
     def _setup_ui(self) -> None:
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setContentsMargins(12, 0, 12, 0)
+        outer.setSpacing(10)
+        show_all = TextIconButton("download", "All downloads")
+        show_all.clicked.connect(self.open_downloads_page)
 
-        # ── Left "Downloads" button ──────────────────────────────
-        link_btn = QPushButton("↓\nDownloads")
-        link_btn.setObjectName("dl-link-btn")
-        link_btn.setFixedWidth(74)
-        link_btn.clicked.connect(self.open_downloads_page)
-        outer.addWidget(link_btn)
-
-        # Thin vertical divider
-        vline = QFrame()
-        vline.setObjectName("dl-vline")
-        vline.setFrameShape(QFrame.Shape.VLine)
-        vline.setFixedWidth(1)
-        outer.addWidget(vline)
-
-        # ── Scrollable item area ─────────────────────────────────
         self._scroll = QScrollArea()
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._scroll.setFixedHeight(64)
-        self._scroll.setStyleSheet(
-            f"QScrollArea {{ background: {SURFACE_0}; border: none; }}"
-        )
-
-        self._item_container = QWidget()
-        self._item_container.setStyleSheet(f"background: {SURFACE_0};")
-        self._item_layout = QHBoxLayout(self._item_container)
-        self._item_layout.setContentsMargins(8, 6, 8, 6)
+        container = QWidget()
+        container.setObjectName("page-body")
+        self._item_layout = QHBoxLayout(container)
+        self._item_layout.setContentsMargins(0, 0, 0, 0)
         self._item_layout.setSpacing(8)
         self._item_layout.addStretch(1)
+        self._scroll.setWidget(container)
 
-        self._scroll.setWidget(self._item_container)
+        hide_button = IconButton("stop", "Hide downloads")
+        hide_button.clicked.connect(self._hide_shelf)
+        outer.addWidget(show_all)
         outer.addWidget(self._scroll, 1)
-
-        # ── Right dismiss all button ─────────────────────────────
-        vline2 = QFrame()
-        vline2.setObjectName("dl-vline")
-        vline2.setFrameShape(QFrame.Shape.VLine)
-        vline2.setFixedWidth(1)
-        outer.addWidget(vline2)
-
-        dismiss_btn = QPushButton("✕")
-        dismiss_btn.setObjectName("dl-dismiss-btn")
-        dismiss_btn.setToolTip("Hide download bar")
-        dismiss_btn.setFixedWidth(38)
-        dismiss_btn.clicked.connect(self._dismiss_all)
-        outer.addWidget(dismiss_btn)
-
-    # ── Public API ────────────────────────────────────────────────────
+        outer.addWidget(hide_button)
 
     def add_download(self, download: QWebEngineDownloadRequest) -> None:
-        """Register a new download and show the bar."""
-        item = _DownloadItem(download, parent=self._item_container)
+        """Register a new download and show the shelf."""
+        item = _DownloadItem(download)
+        retint(item, self._theme_name)
         item.remove_me.connect(self._remove_item)
-
-        # Insert before the trailing stretch
-        stretch_idx = self._item_layout.count() - 1
-        self._item_layout.insertWidget(stretch_idx, item)
+        self._item_layout.insertWidget(self._item_layout.count() - 1, item)
         self._items.append(item)
-
-        # Scroll to show the new item
-        QTimer.singleShot(50, lambda: self._scroll.horizontalScrollBar().setValue(
-            self._scroll.horizontalScrollBar().maximum()
-        ))
-
+        # The scroll range grows only after the layout has been applied.
+        QTimer.singleShot(50, self._scroll_to_newest)
         self.show()
 
-    # ── Internals ─────────────────────────────────────────────────────
+    def _scroll_to_newest(self) -> None:
+        bar = self._scroll.horizontalScrollBar()
+        bar.setValue(bar.maximum())
 
     def _remove_item(self, item: _DownloadItem) -> None:
         if item in self._items:
             self._items.remove(item)
             self._item_layout.removeWidget(item)
             item.deleteLater()
-
         if not self._items:
             self.hide()
 
-    def _dismiss_all(self) -> None:
+    def _hide_shelf(self) -> None:
+        """Hide the shelf; running downloads continue in the background."""
         for item in list(self._items):
-            state = item._dl.state()
-            if state == QWebEngineDownloadRequest.DownloadState.DownloadInProgress:
-                item._dl.cancel()
-        for item in list(self._items):
-            self._item_layout.removeWidget(item)
-            item.deleteLater()
-        self._items.clear()
+            if not item.is_running():
+                self._remove_item(item)
         self.hide()

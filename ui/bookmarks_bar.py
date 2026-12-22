@@ -2,72 +2,36 @@
 Bookmarks bar — URL chips and folder chips in a single horizontal row.
 
 Folders render as dropdown buttons (click → menu of children).
-Overflow items go behind the » button at the right edge.
+Items that do not fit move into a menu at the right edge.
 """
 
-import base64
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Optional
 
-from PyQt6.QtCore import pyqtSignal, Qt, QByteArray, QSize
-from PyQt6.QtGui import QIcon, QPixmap, QAction
-from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QPushButton, QSizePolicy, QMenu, QInputDialog,
-    QMessageBox,
-)
-from ui.theme import (
-    SURFACE_1, SURFACE_3, BORDER_MED, BORDER_FAINT,
-    TEXT_PRIMARY, TEXT_TERTIARY, ACCENT, adapt_qss, _DEFAULT_CHROME_THEME,
-)
-from ui.icons import shell_icon
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtWidgets import QHBoxLayout, QInputDialog, QMenu, QPushButton, QSizePolicy, QWidget
 
 from storage.bookmarks_manager import Bookmark, BookmarkFolder, BookmarkItem
+from ui.controls import IconButton, ShellMenu, confirm
+from ui.icons import shell_icon
+from ui.library_page import favicon_pixmap
+from ui.theme import _DEFAULT_CHROME_THEME, theme_tokens
 
 MAX_CHIP_TITLE = 18
-_OVERFLOW_BTN_W = 34   # pixels reserved for the » button
+_BAR_HEIGHT = 38
+_CHIP_HEIGHT = 28
+_CHIP_ICON = 15
+_MENU_ICON = 16
+_OVERFLOW_WIDTH = 32
 
-_MENU_QSS = f"""
-QMenu {{
-    background: {SURFACE_1};
-    border: 1px solid {BORDER_MED};
-    border-radius: 8px;
-    padding: 4px;
-    color: {TEXT_PRIMARY};
-    font-size: 12px;
-}}
-QMenu::item {{
-    padding: 7px 22px 7px 12px;
-    border-radius: 4px;
-    background: transparent;
-}}
-QMenu::item:selected {{
-    background: {SURFACE_3};
-    color: {ACCENT};
-}}
-QMenu::item:disabled {{
-    color: {TEXT_TERTIARY};
-}}
-QMenu::separator {{
-    height: 1px;
-    background: {BORDER_FAINT};
-    margin: 3px 8px;
-}}
-"""
-
-
-# ---------------------------------------------------------------------------
-# Internal chip data container
-# ---------------------------------------------------------------------------
 
 @dataclass
 class _Chip:
     item: BookmarkItem
     btn: QPushButton
 
-
-# ---------------------------------------------------------------------------
-# AxiomBookmarksBar
-# ---------------------------------------------------------------------------
 
 class AxiomBookmarksBar(QWidget):
     navigate_requested    = pyqtSignal(str)   # url
@@ -81,25 +45,21 @@ class AxiomBookmarksBar(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("bookmarks-bar")
-        self.setFixedHeight(30)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setFixedHeight(_BAR_HEIGHT)
         self._theme_name = _DEFAULT_CHROME_THEME
         self._chips: list[_Chip] = []
         self._hidden_items: list[BookmarkItem] = []
         self._setup_ui()
 
-    # ── Setup ──────────────────────────────────────────────────────────
-
     def _setup_ui(self) -> None:
         self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(8, 0, 4, 0)
+        self._layout.setContentsMargins(12, 0, 12, 0)
         self._layout.setSpacing(2)
 
-        # » overflow button — shown only when chips overflow
-        self._overflow_btn = QPushButton("»")
-        self._overflow_btn.setObjectName("bookmark-chip")
-        self._overflow_btn.setFixedSize(_OVERFLOW_BTN_W, 24)
-        self._overflow_btn.setToolTip("More bookmarks")
-        self._overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._overflow_btn = IconButton(
+            "down", "More bookmarks", size=QSize(_OVERFLOW_WIDTH, _CHIP_HEIGHT), icon_size=15
+        )
         self._overflow_btn.setVisible(False)
         self._overflow_btn.clicked.connect(self._show_overflow_menu)
 
@@ -110,8 +70,6 @@ class AxiomBookmarksBar(QWidget):
         # Right-click on empty bar area
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_bar_context_menu)
-
-    # ── Public API ─────────────────────────────────────────────────────
 
     def load_bookmarks(self, items: list[BookmarkItem]) -> None:
         """Replace all chips with the supplied list (Bookmarks and/or Folders)."""
@@ -132,15 +90,11 @@ class AxiomBookmarksBar(QWidget):
                 return
         self._add_chip(item, update=True)
 
-    # Backward-compatible alias used by older call sites
-    def add_bookmark(self, bm: Bookmark) -> None:
-        self.add_item(bm)
-
     def apply_theme(self, theme_name: str) -> None:
         self._theme_name = theme_name
-
-    def _menu_qss(self) -> str:
-        return adapt_qss(_MENU_QSS, self._theme_name)
+        self._overflow_btn.apply_theme(theme_name)
+        for chip in self._chips:
+            chip.btn.setIcon(self._item_icon(chip.item))
 
     def remove_bookmark(self, url: str) -> None:
         for chip in list(self._chips):
@@ -151,8 +105,6 @@ class AxiomBookmarksBar(QWidget):
                 break
         self._update_visible_chips()
 
-    # ── Layout / overflow ──────────────────────────────────────────────
-
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_visible_chips()
@@ -162,14 +114,14 @@ class AxiomBookmarksBar(QWidget):
             self._overflow_btn.setVisible(False)
             return
 
-        available = self.width() - 12   # subtract left+right margins
+        available = self.width() - 24   # subtract left+right margins
         used = 0
         first_hidden = len(self._chips)
 
         for i, chip in enumerate(self._chips):
             chip_w = chip.btn.sizeHint().width() + 2   # +2 for spacing
             remaining = len(self._chips) - i - 1
-            reserve = _OVERFLOW_BTN_W + 2 if remaining > 0 else 0
+            reserve = _OVERFLOW_WIDTH + 2 if remaining > 0 else 0
             if used + chip_w + reserve <= available:
                 used += chip_w
             else:
@@ -182,8 +134,6 @@ class AxiomBookmarksBar(QWidget):
         has_overflow = first_hidden < len(self._chips)
         self._overflow_btn.setVisible(has_overflow)
         self._hidden_items = [c.item for c in self._chips[first_hidden:]]
-
-    # ── Internal chip helpers ──────────────────────────────────────────
 
     def _clear_chips(self) -> None:
         for chip in self._chips:
@@ -205,177 +155,115 @@ class AxiomBookmarksBar(QWidget):
         if update:
             self._update_visible_chips()
 
-    # ── Button factories ───────────────────────────────────────────────
-
-    def _make_url_btn(self, bm: Bookmark) -> QPushButton:
-        label = self._truncate(bm.title or bm.url)
-        btn = QPushButton(label)
+    def _make_chip_btn(self, item: BookmarkItem, title: str, tooltip: str) -> QPushButton:
+        btn = QPushButton(self._truncate(title))
         btn.setObjectName("bookmark-chip")
-        btn.setToolTip(f"{bm.title}\n{bm.url}")
+        btn.setToolTip(tooltip)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        btn.setFixedHeight(24)
-
-        icon = self._bookmark_icon(bm, 14)
-        if not icon.isNull():
-            btn.setIcon(icon)
-            btn.setIconSize(QSize(14, 14))
-
-        url = bm.url
-        btn.clicked.connect(lambda _, u=url: self.navigate_requested.emit(u))
+        btn.setFixedHeight(_CHIP_HEIGHT)
+        btn.setIcon(self._item_icon(item))
+        btn.setIconSize(QSize(_CHIP_ICON, _CHIP_ICON))
         btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        return btn
+
+    def _make_url_btn(self, bm: Bookmark) -> QPushButton:
+        btn = self._make_chip_btn(bm, bm.title or bm.url, f"{bm.title}\n{bm.url}")
+        btn.clicked.connect(lambda: self.navigate_requested.emit(bm.url))
         btn.customContextMenuRequested.connect(
-            lambda pos, u=url, b=btn: self._show_url_chip_menu(pos, u, b)
+            lambda pos: self._show_url_chip_menu(pos, bm.url, btn)
         )
         return btn
 
     def _make_folder_btn(self, folder: BookmarkFolder) -> QPushButton:
-        label = self._truncate(folder.title)
-        btn = QPushButton(label)
-        btn.setObjectName("bookmark-chip")
-        btn.setToolTip(f"Folder: {folder.title}  ({len(folder.children)} items)")
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        btn.setFixedHeight(24)
-        btn.setIcon(shell_icon("folder", TEXT_TERTIARY, 14))
-        btn.setIconSize(QSize(14, 14))
-
-        btn.clicked.connect(lambda _, f=folder, b=btn: self._show_folder_dropdown(f, b))
-        btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        btn = self._make_chip_btn(
+            folder, folder.title, f"Folder: {folder.title}  ({len(folder.children)} items)"
+        )
+        btn.clicked.connect(lambda: self._show_folder_dropdown(folder, btn))
         btn.customContextMenuRequested.connect(
-            lambda pos, f=folder, b=btn: self._show_folder_chip_menu(pos, f, b)
+            lambda pos: self._show_folder_chip_menu(pos, folder, btn)
         )
         return btn
 
-    # ── Context / dropdown menus ───────────────────────────────────────
+    def _item_icon(self, item: BookmarkItem) -> QIcon:
+        muted = theme_tokens(self._theme_name)["text_muted"]
+        if isinstance(item, BookmarkFolder):
+            return shell_icon("folder", muted, _MENU_ICON)
+        pixmap = favicon_pixmap(item.favicon_b64) if item.favicon_b64 else None
+        if pixmap is None or pixmap.isNull():
+            return shell_icon("globe", muted, _MENU_ICON)
+        return QIcon(pixmap)
+
+    def _add_bookmark_actions(self, menu: QMenu, bookmarks: Iterable[Bookmark]) -> None:
+        for bm in bookmarks:
+            action = menu.addAction(self._item_icon(bm), self._truncate(bm.title or bm.url))
+            action.setToolTip(bm.url)
+            action.triggered.connect(
+                lambda _checked=False, url=bm.url: self.navigate_requested.emit(url)
+            )
+        if menu.isEmpty():
+            menu.addAction("(empty folder)").setEnabled(False)
 
     def _show_folder_dropdown(self, folder: BookmarkFolder, btn: QPushButton) -> None:
         """Left-click on a folder chip — show its children."""
-        menu = QMenu(self)
-        menu.setStyleSheet(self._menu_qss())
-        if folder.children:
-            for bm in folder.children:
-                act = QAction(self._truncate(bm.title or bm.url), self)
-                act.setToolTip(bm.url)
-                act.setIcon(self._bookmark_icon(bm, 16))
-                act.triggered.connect(lambda _, u=bm.url: self.navigate_requested.emit(u))
-                menu.addAction(act)
-        else:
-            no_act = QAction("(empty folder)", self)
-            no_act.setEnabled(False)
-            menu.addAction(no_act)
+        menu = ShellMenu(self)
+        self._add_bookmark_actions(menu, folder.children)
         menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
 
     def _show_url_chip_menu(self, pos, url: str, btn: QPushButton) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet(self._menu_qss())
-        open_act   = QAction("Open", self)
-        remove_act = QAction("Remove bookmark", self)
-        open_act.triggered.connect(lambda: self.navigate_requested.emit(url))
-        remove_act.triggered.connect(lambda: self._on_remove_url(url))
-        menu.addAction(open_act)
+        menu = ShellMenu(self)
+        menu.addAction("Open").triggered.connect(lambda: self.navigate_requested.emit(url))
         menu.addSeparator()
-        menu.addAction(remove_act)
+        menu.addAction("Remove bookmark").triggered.connect(lambda: self._on_remove_url(url))
         menu.exec(btn.mapToGlobal(pos))
 
     def _show_folder_chip_menu(self, pos, folder: BookmarkFolder, btn: QPushButton) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet(self._menu_qss())
-        rename_act = QAction("Rename folder\u2026", self)
-        delete_act = QAction("Delete folder", self)
-        rename_act.triggered.connect(lambda: self._on_rename_folder(folder.title))
-        delete_act.triggered.connect(lambda: self._on_delete_folder(folder.title))
-        menu.addAction(rename_act)
+        menu = ShellMenu(self)
+        menu.addAction("Rename folder…").triggered.connect(
+            lambda: self._on_rename_folder(folder.title)
+        )
         menu.addSeparator()
-        menu.addAction(delete_act)
+        menu.addAction("Delete folder").triggered.connect(
+            lambda: self._on_delete_folder(folder.title)
+        )
         menu.exec(btn.mapToGlobal(pos))
 
     def _show_overflow_menu(self) -> None:
-        """» button dropdown — shows all items that didn't fit in the bar."""
+        """Show every item that did not fit in the bar."""
         if not self._hidden_items:
             return
-        menu = QMenu(self)
-        menu.setStyleSheet(self._menu_qss())
+        menu = ShellMenu(self)
         for item in self._hidden_items:
-            if isinstance(item, Bookmark):
-                act = QAction(self._truncate(item.title or item.url), self)
-                act.setToolTip(item.url)
-                act.setIcon(self._bookmark_icon(item, 16))
-                act.triggered.connect(lambda _, u=item.url: self.navigate_requested.emit(u))
-                menu.addAction(act)
-            elif isinstance(item, BookmarkFolder):
-                sub = menu.addMenu(self._truncate(item.title))
-                sub.setIcon(shell_icon("folder", TEXT_TERTIARY, 16))
-                sub.setStyleSheet(self._menu_qss())
-                if item.children:
-                    for bm in item.children:
-                        act = QAction(self._truncate(bm.title or bm.url), self)
-                        act.setToolTip(bm.url)
-                        act.setIcon(self._bookmark_icon(bm, 16))
-                        act.triggered.connect(lambda _, u=bm.url: self.navigate_requested.emit(u))
-                        sub.addAction(act)
-                else:
-                    no_act = QAction("(empty)", self)
-                    no_act.setEnabled(False)
-                    sub.addAction(no_act)
-        btn_rect = self._overflow_btn.rect()
-        menu.exec(self._overflow_btn.mapToGlobal(btn_rect.bottomLeft()))
+            if isinstance(item, BookmarkFolder):
+                submenu = ShellMenu(menu)
+                submenu.setTitle(self._truncate(item.title))
+                submenu.setIcon(self._item_icon(item))
+                self._add_bookmark_actions(submenu, item.children)
+                menu.addMenu(submenu)
+            else:
+                self._add_bookmark_actions(menu, (item,))
+        menu.open_below(self._overflow_btn)
 
     def _show_bar_context_menu(self, pos) -> None:
         """Right-click on empty bar area."""
-        menu = QMenu(self)
-        menu.setStyleSheet(self._menu_qss())
-
-        add_act = QAction("Add current page", self)
-        add_act.triggered.connect(self.add_bookmark_requested.emit)
-        menu.addAction(add_act)
-
-        # "Add current page to folder" — only when at least one folder exists
-        all_folders: list[BookmarkFolder] = []
-        for chip in self._chips:
-            if isinstance(chip.item, BookmarkFolder):
-                all_folders.append(chip.item)
-        for item in self._hidden_items:
-            if isinstance(item, BookmarkFolder):
-                all_folders.append(item)
-
-        if all_folders:
-            folder_sub = menu.addMenu("Add current page to folder")
-            folder_sub.setStyleSheet(self._menu_qss())
-            for folder in all_folders:
-                act = QAction(folder.title, self)
-                act.triggered.connect(
-                    lambda _, ft=folder.title: self.add_to_folder_requested.emit(ft)
+        menu = ShellMenu(self)
+        menu.addAction("Add current page").triggered.connect(
+            lambda: self.add_bookmark_requested.emit()
+        )
+        folders = [chip.item for chip in self._chips if isinstance(chip.item, BookmarkFolder)]
+        if folders:
+            submenu = ShellMenu(menu)
+            submenu.setTitle("Add current page to folder")
+            for folder in folders:
+                action: QAction = submenu.addAction(folder.title)
+                action.triggered.connect(
+                    lambda _checked=False, title=folder.title:
+                    self.add_to_folder_requested.emit(title)
                 )
-                folder_sub.addAction(act)
-
+            menu.addMenu(submenu)
         menu.addSeparator()
-        new_folder_act = QAction("New folder\u2026", self)
-        new_folder_act.triggered.connect(self._on_create_folder)
-        menu.addAction(new_folder_act)
-
+        menu.addAction("New folder…").triggered.connect(self._on_create_folder)
         menu.exec(self.mapToGlobal(pos))
-
-    @staticmethod
-    def _bookmark_icon(bookmark: Bookmark, size: int) -> QIcon:
-        if not bookmark.favicon_b64:
-            return QIcon()
-        try:
-            raw = base64.b64decode(bookmark.favicon_b64, validate=True)
-            pixmap = QPixmap()
-            pixmap.loadFromData(QByteArray(raw))
-            if pixmap.isNull():
-                return QIcon()
-            return QIcon(pixmap.scaled(
-                size,
-                size,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            ))
-        except (ValueError, TypeError):
-            return QIcon()
-
-    # ── Folder action handlers ─────────────────────────────────────────
 
     def _on_remove_url(self, url: str) -> None:
         self.remove_bookmark(url)
@@ -394,17 +282,8 @@ class AxiomBookmarksBar(QWidget):
             self.folder_renamed.emit(old_title, new_name.strip())
 
     def _on_delete_folder(self, title: str) -> None:
-        reply = QMessageBox.question(
-            self,
-            "Delete Folder",
-            f'Delete "{title}" and all its bookmarks?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+        if confirm(self, "Delete folder", f'Delete "{title}" and all its bookmarks?'):
             self.folder_deleted.emit(title)
-
-    # ── Utility ────────────────────────────────────────────────────────
 
     def _truncate(self, text: str) -> str:
         return text[:MAX_CHIP_TITLE] + "\u2026" if len(text) > MAX_CHIP_TITLE else text

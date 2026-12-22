@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import pyqtSignal, QSize, Qt
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QWidget
 
-from ui.icons import shell_icon
-from ui.theme import TEXT_SECONDARY, theme_tokens, _DEFAULT_CHROME_THEME
+from ui.controls import IconButton, retint
 
 
 class _FindLineEdit(QLineEdit):
@@ -27,6 +26,12 @@ class _FindLineEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
+def _find_button(icon: str, label: str, shortcut: str) -> IconButton:
+    return IconButton(
+        icon, label, shortcut, object_name="find-action", size=QSize(30, 30), icon_size=16
+    )
+
+
 class AxiomFindBar(QWidget):
     find_requested = pyqtSignal(str, bool)
     closed = pyqtSignal()
@@ -34,8 +39,8 @@ class AxiomFindBar(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("find-bar")
-        self.setFixedHeight(42)
-        self._theme_name = _DEFAULT_CHROME_THEME
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setFixedHeight(46)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 4, 14, 4)
@@ -53,9 +58,9 @@ class AxiomFindBar(QWidget):
         self._count.setMinimumWidth(64)
         self._count.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self._previous = self._button("up", "Previous match  (Shift+Enter)")
-        self._next = self._button("down", "Next match  (Enter)")
-        self._close = self._button("stop", "Close find bar  (Escape)")
+        self._previous = _find_button("up", "Previous match", "Shift+Enter")
+        self._next = _find_button("down", "Next match", "Enter")
+        self._close = _find_button("stop", "Close find bar", "Escape")
 
         layout.addWidget(self._input)
         layout.addWidget(self._count)
@@ -72,18 +77,6 @@ class AxiomFindBar(QWidget):
         self._next.clicked.connect(lambda: self._request_step(False))
         self._close.clicked.connect(self.close_find)
         self.hide()
-
-    @staticmethod
-    def _button(icon_name: str, tooltip: str) -> QPushButton:
-        button = QPushButton()
-        button.setObjectName("find-action")
-        button.setFixedSize(30, 30)
-        button.setIcon(shell_icon(icon_name, TEXT_SECONDARY))
-        button.setIconSize(QSize(16, 16))
-        button.setToolTip(tooltip)
-        button.setAccessibleName(tooltip.split("  ", 1)[0])
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        return button
 
     def _request_step(self, backward: bool) -> None:
         self.find_requested.emit(self._input.text(), backward)
@@ -108,9 +101,4 @@ class AxiomFindBar(QWidget):
         )
 
     def apply_theme(self, theme_name: str) -> None:
-        self._theme_name = theme_name
-        color = theme_tokens(theme_name)["text_secondary"]
-        for button, icon in (
-            (self._previous, "up"), (self._next, "down"), (self._close, "stop")
-        ):
-            button.setIcon(shell_icon(icon, color))
+        retint(self, theme_name)

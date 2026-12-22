@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PyQt6.QtCore import QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
 from storage.bookmarks_manager import BookmarksManager
@@ -16,26 +15,26 @@ from storage.chrome_importer import ChromeImportError, ChromeProfileImporter
 from storage.history_manager import HistoryManager
 from syncing.controller import SyncController
 from syncing.models import SyncStatus
-from ui.theme import DANGER, SUCCESS, theme_tokens, _DEFAULT_CHROME_THEME
+from ui.controls import CheckBox, SelectBox, ToggleSwitch, confirm, repolish
+from ui.rows import SettingRow
+from ui.settings_section import (
+    SettingsSection, action_button, button_group, button_row, toggle_row,
+)
+
+_CREDENTIALS_URL = "https://console.cloud.google.com/apis/credentials"
+_SYNCED_DATA = (
+    ("bookmarks", "bookmark", "Bookmarks", "Saved pages and folders."),
+    ("settings", "sliders", "Settings and theme", "Browser preferences and colors."),
+    ("tabs", "layers", "Open tabs", "Listed separately for each device."),
+    ("history", "history", "Browsing history", "Off by default."),
+    ("extensions", "extensions", "Extensions",
+     "Names and enabled state. Their code is never uploaded."),
+)
 
 
-def _line() -> QFrame:
-    line = QFrame()
-    line.setObjectName("card-divider")
-    line.setFrameShape(QFrame.Shape.HLine)
-    line.setFixedHeight(1)
-    return line
-
-
-def _heading(text: str, object_name: str = "subsection-heading") -> QLabel:
+def _label(text: str, object_name: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName(object_name)
-    return label
-
-
-def _description(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setObjectName("row-desc")
     label.setWordWrap(True)
     return label
 
@@ -67,60 +66,48 @@ class ChromeImportDialog(QDialog):
         layout.setContentsMargins(24, 22, 24, 22)
         layout.setSpacing(14)
 
-        title = _heading("Bring your Chrome data to ONCA", "section-heading")
-        layout.addWidget(title)
-        layout.addWidget(_description(
+        layout.addWidget(_label("Bring your Chrome data to ONCA", "settings-title"))
+        layout.addWidget(_label(
             "Choose exactly what ONCA may read. The import is one-time and read-only; "
-            "it never modifies Chrome."
+            "it never modifies Chrome.",
+            "page-subtitle",
         ))
-
-        layout.addWidget(_heading("CHROME PROFILE"))
-        self._profiles = QComboBox()
-        self._profiles.setObjectName("setting-combo")
-        self._profiles.setAccessibleName("Chrome profile to import")
+        layout.addWidget(_label("Chrome profile", "section-heading"))
+        self._profiles = SelectBox("Chrome profile to import")
         for profile in self.profiles:
             self._profiles.addItem(profile.label)
         self._profiles.currentIndexChanged.connect(self._refresh_preview)
         layout.addWidget(self._profiles)
 
-        card = QWidget()
+        card = QFrame()
         card.setObjectName("card")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(18, 14, 18, 14)
-        card_layout.setSpacing(10)
-        self._bookmarks = QCheckBox("Bookmarks and folders")
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(12)
+        self._bookmarks = CheckBox("Bookmarks and folders")
         self._bookmarks.setChecked(True)
-        self._history = QCheckBox("Browsing history — up to 5,000 recent entries")
+        self._history = CheckBox("Browsing history — up to 5,000 recent entries")
         self._history.setChecked(True)
-        self._preview = _description("")
+        self._preview = _label("", "row-desc")
         card_layout.addWidget(self._bookmarks)
         card_layout.addWidget(self._history)
-        card_layout.addWidget(_line())
         card_layout.addWidget(self._preview)
         layout.addWidget(card)
 
-        warning = _description(
+        layout.addWidget(_label(
             "Protected data is excluded: passwords, cookies, payment methods, "
-            "authentication tokens, and active website sessions are never opened."
-        )
-        warning.setObjectName("privacy-note")
-        layout.addWidget(warning)
-
-        self._status = _description("")
+            "authentication tokens, and active website sessions are never opened.",
+            "row-desc",
+        ))
+        self._status = _label("", "row-value")
         self._status.setAccessibleName("Chrome import status")
         layout.addWidget(self._status)
 
+        self._import = action_button("Import selected data", self._run_import, "primary-btn")
+        self._import.setEnabled(bool(self.profiles))
         actions = QHBoxLayout()
         actions.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setObjectName("action-btn")
-        cancel.clicked.connect(self.reject)
-        self._import = QPushButton("Import selected data")
-        self._import.setObjectName("primary-btn")
-        self._import.setEnabled(bool(self.profiles))
-        self._import.clicked.connect(self._run_import)
-        actions.addWidget(cancel)
-        actions.addWidget(self._import)
+        actions.addWidget(button_group(action_button("Cancel", self.reject), self._import))
         layout.addLayout(actions)
 
     def _refresh_preview(self) -> None:
@@ -163,7 +150,7 @@ class ChromeImportDialog(QDialog):
         self.accept()
 
 
-class AxiomSyncSection(QWidget):
+class AxiomSyncSection(SettingsSection):
     chrome_imported = pyqtSignal(object)
 
     def __init__(
@@ -173,12 +160,15 @@ class AxiomSyncSection(QWidget):
         history: HistoryManager,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(
+            "You and ONCA",
+            "Keep ONCA data available on your other devices through your Google account.",
+            parent,
+        )
         self.controller = controller
         self.bookmarks = bookmarks
         self.history = history
-        self._theme_name = _DEFAULT_CHROME_THEME
-        self._section_checks: dict[str, QCheckBox] = {}
+        self._data_toggles: dict[str, ToggleSwitch] = {}
         self._build()
         controller.account_changed.connect(lambda *_: self.refresh())
         controller.status_changed.connect(self._on_status)
@@ -186,211 +176,114 @@ class AxiomSyncSection(QWidget):
         self.refresh()
 
     def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 28, 32, 28)
-        layout.setSpacing(16)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(_heading("ONCA Sync", "section-heading"))
-        layout.addWidget(_description(
-            "Use your Google account to keep ONCA data available on your other devices. "
-            "ONCA uses its own private Drive app-data file; it does not copy Chrome cookies."
-        ))
-
-        layout.addWidget(_heading("GOOGLE ACCOUNT"))
-        account_card = QWidget()
-        account_card.setObjectName("card")
-        account_layout = QVBoxLayout(account_card)
-        account_layout.setContentsMargins(20, 16, 20, 16)
-        account_layout.setSpacing(10)
-        self._account_title = _heading("Not connected", "row-title")
-        self._account_detail = _description(
-            "Configure a Google Desktop OAuth client, then connect your account."
-        )
-        self._status = QLabel("Not connected")
-        self._status.setObjectName("sync-status")
-        self._status.setAccessibleName("ONCA Sync status")
-        self._last_sync = _description("Never synced")
-        account_layout.addWidget(self._account_title)
-        account_layout.addWidget(self._account_detail)
-        account_layout.addWidget(self._status)
-        account_layout.addWidget(self._last_sync)
-        account_layout.addWidget(_line())
-
-        account_actions = QHBoxLayout()
-        account_actions.setSpacing(8)
-        self._connect = QPushButton("Connect Google account")
-        self._connect.setObjectName("primary-btn")
+        self._account_row = SettingRow("user", "Google account", "Not connected")
+        self._connect = action_button("Connect", self.controller.connect_account, "primary-btn")
         self._connect.setAccessibleName("Connect Google account to ONCA Sync")
-        self._connect.clicked.connect(self.controller.connect_account)
-        self._sync = QPushButton("Sync now")
-        self._sync.setObjectName("primary-btn")
-        self._sync.clicked.connect(self.controller.sync_now)
-        self._disconnect = QPushButton("Disconnect")
-        self._disconnect.setObjectName("danger-btn")
-        self._disconnect.clicked.connect(self._confirm_disconnect)
-        self._configure = QPushButton("Import OAuth JSON…")
-        self._configure.setObjectName("action-btn")
-        self._configure.clicked.connect(self._choose_oauth_json)
-        account_actions.addWidget(self._connect)
-        account_actions.addWidget(self._sync)
-        account_actions.addWidget(self._configure)
-        account_actions.addWidget(self._disconnect)
-        account_actions.addStretch(1)
-        account_layout.addLayout(account_actions)
-        layout.addWidget(account_card)
+        self._disconnect = action_button("Disconnect", self._confirm_disconnect, "danger-btn")
+        self._account_row.add_control(button_group(self._connect, self._disconnect))
 
-        setup_card = QWidget()
-        setup_card.setObjectName("card")
-        setup_layout = QVBoxLayout(setup_card)
-        setup_layout.setContentsMargins(20, 14, 20, 14)
-        setup_layout.setSpacing(8)
-        setup_layout.addWidget(_heading("ONE-TIME GOOGLE CLOUD SETUP", "row-title"))
-        setup_layout.addWidget(_description(
-            "Create a project, enable Google Drive API, configure the OAuth consent screen, "
-            "then create a Desktop app OAuth client and download its JSON file."
-        ))
-        open_console = QPushButton("Open Google Cloud credentials")
-        open_console.setObjectName("action-btn")
-        open_console.setAccessibleName("Open Google Cloud credentials in browser")
-        open_console.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
-            "https://console.cloud.google.com/apis/credentials"
-        )))
-        setup_layout.addWidget(open_console, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(setup_card)
+        self._status_row = SettingRow("sync", "Sync status", "Never synced")
+        self._status = QLabel()
+        self._status.setObjectName("badge")
+        self._status.setAccessibleName("ONCA Sync status")
+        self._sync = action_button("Sync now", self.controller.sync_now)
+        self._status_row.add_control(self._status)
+        self._status_row.add_control(self._sync)
 
-        layout.addWidget(_heading("WHAT TO SYNC"))
-        data_card = QWidget()
-        data_card.setObjectName("card")
-        data_layout = QVBoxLayout(data_card)
-        data_layout.setContentsMargins(20, 14, 20, 14)
-        data_layout.setSpacing(10)
-        labels = {
-            "bookmarks": "Bookmarks and Quick Access",
-            "settings": "Browser settings and themes",
-            "tabs": "Open tabs by device",
-            "history": "Browsing history — off by default",
-            "extensions": "Extension names and enabled state — code is never uploaded",
-        }
-        for key, label in labels.items():
-            checkbox = QCheckBox(label)
-            checkbox.setAccessibleName(f"Sync {key}")
-            checkbox.toggled.connect(
-                lambda enabled, section=key: self.controller.set_section_enabled(
-                    section, enabled
-                )
+        auto_row, self._auto_sync = toggle_row(
+            "reload", "Sync automatically", "Start a sync shortly after something changes.",
+            True, self.controller.set_auto_sync,
+        )
+        self.add_group("ONCA Sync", (self._account_row, self._status_row, auto_row))
+
+        data_rows = []
+        for key, icon, title, description in _SYNCED_DATA:
+            row, toggle = toggle_row(
+                icon, title, description, False,
+                lambda enabled, section=key: self.controller.set_section_enabled(section, enabled),
             )
-            self._section_checks[key] = checkbox
-            data_layout.addWidget(checkbox)
-        data_layout.addWidget(_line())
-        self._auto_sync = QCheckBox("Sync automatically after changes")
-        self._auto_sync.toggled.connect(self.controller.set_auto_sync)
-        data_layout.addWidget(self._auto_sync)
-        layout.addWidget(data_card)
+            toggle.setAccessibleName(f"Sync {key}")
+            self._data_toggles[key] = toggle
+            data_rows.append(row)
+        self.add_group("What to sync", data_rows)
 
-        layout.addWidget(_heading("MOVE FROM CHROME"))
-        import_card = QWidget()
-        import_card.setObjectName("card")
-        import_layout = QVBoxLayout(import_card)
-        import_layout.setContentsMargins(20, 14, 20, 14)
-        import_layout.setSpacing(8)
-        import_layout.addWidget(_description(
-            "Preview and import bookmarks or history from a specific Chrome profile. "
-            "Sensitive Chrome credentials are deliberately excluded."
+        setup_row = SettingRow(
+            "key", "Google connection file",
+            "Needed once. In Google Cloud, enable the Drive API, create an OAuth client of the "
+            "type Desktop app and download its JSON file.",
+        )
+        self._configure = action_button("Choose JSON…", self._choose_oauth_json)
+        setup_row.add_control(button_group(
+            action_button("Open Google Cloud", self._open_credentials), self._configure,
         ))
-        import_button = QPushButton("Choose Chrome profile…")
-        import_button.setObjectName("action-btn")
-        import_button.clicked.connect(self._open_chrome_import)
-        import_layout.addWidget(import_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(import_card)
-        layout.addStretch(1)
+        self.add_group("Setup", (setup_row,))
+
+        self.add_group("Move from Chrome", (button_row(
+            "browser", "Import a Chrome profile",
+            "Bookmarks and history only. Passwords and cookies are never read.",
+            "Choose profile…", self._open_chrome_import,
+        ),))
 
     def refresh(self) -> None:
         account = self.controller.account
-        configured = self.controller.configured
-        busy = self.controller.status.busy
-        if account is None:
-            self._account_title.setText("Not connected")
-            self._account_detail.setText(
-                "OAuth client configured — connect your Google account."
-                if configured else
-                "Import a Google Desktop OAuth JSON file, then connect your account."
-            )
+        if account is not None:
+            self._account_row.set_title(account.display_name)
+            self._account_row.set_description(account.email)
         else:
-            self._account_title.setText(account.display_name)
-            self._account_detail.setText(account.email)
+            self._account_row.set_title("Google account")
+            self._account_row.set_description(
+                "Ready to connect." if self.controller.configured
+                else "Choose the Google connection file below, then connect."
+            )
         self._connect.setVisible(account is None)
-        self._connect.setEnabled(configured and not busy)
-        self._sync.setVisible(account is not None)
-        self._sync.setEnabled(not busy)
         self._disconnect.setVisible(account is not None)
-        self._disconnect.setEnabled(not busy)
-        self._configure.setEnabled(not busy)
-
+        self._sync.setVisible(account is not None)
         options = self.controller.adapter.options()
-        for key, checkbox in self._section_checks.items():
-            checkbox.blockSignals(True)
-            checkbox.setChecked(options[key])
-            checkbox.blockSignals(False)
-        self._auto_sync.blockSignals(True)
-        self._auto_sync.setChecked(
+        for key, toggle in self._data_toggles.items():
+            toggle.set_checked_silently(options[key])
+        self._auto_sync.set_checked_silently(
             bool(self.controller.settings.get("sync.auto_sync", True))
         )
-        self._auto_sync.blockSignals(False)
-        self._on_status(self.controller.status)
-
-    def apply_theme(self, theme_name: str) -> None:
-        self._theme_name = theme_name
         self._on_status(self.controller.status)
 
     def _on_status(self, status: SyncStatus) -> None:
-        self._status.setText(status.message)
-        tokens = theme_tokens(self._theme_name)
-        color = tokens["text_secondary"]
-        background = tokens["surface_2"]
-        if status.state == "success":
-            color = tokens.get("success", SUCCESS)
-        elif status.state == "error":
-            color = tokens.get("danger", DANGER)
-        elif status.busy:
-            color = tokens["cyan"]
-            background = tokens["accent_dim"]
-        self._status.setStyleSheet(
-            f"color:{color};background:{background};border-radius:7px;"
-            "padding:6px 10px;font-size:11px;font-weight:600;"
+        tone = "accent" if status.busy else {"success": "success", "error": "danger"}.get(
+            status.state, ""
         )
-        if status.last_sync_at:
+        # A long error would squeeze the row, so it goes to the wrapping line.
+        failed = status.state == "error"
+        self._status.setText("Failed" if failed else status.message)
+        self._status.setProperty("tone", tone)
+        repolish(self._status)
+        if failed:
+            self._status_row.set_description(status.message, "danger")
+        elif status.last_sync_at:
             stamp = datetime.fromtimestamp(status.last_sync_at).strftime("%Y-%m-%d %H:%M")
-            self._last_sync.setText(f"Last successful sync: {stamp}")
+            self._status_row.set_description(f"Last successful sync: {stamp}")
         else:
-            self._last_sync.setText("Never synced")
-        self.refresh_controls_only(status.busy)
+            self._status_row.set_description("Never synced")
+        self._connect.setEnabled(self.controller.configured and not status.busy)
+        for button in (self._sync, self._disconnect, self._configure):
+            button.setEnabled(not status.busy)
 
-    def refresh_controls_only(self, busy: bool) -> None:
-        self._connect.setEnabled(self.controller.configured and not busy)
-        self._sync.setEnabled(not busy)
-        self._disconnect.setEnabled(not busy)
-        self._configure.setEnabled(not busy)
+    @staticmethod
+    def _open_credentials() -> None:
+        QDesktopServices.openUrl(QUrl(_CREDENTIALS_URL))
 
     def _choose_oauth_json(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Choose Google Desktop OAuth credentials",
-            "",
+            self, "Choose Google Desktop OAuth credentials", "",
             "Google OAuth JSON (*.json);;JSON files (*.json)",
         )
         if path:
             self.controller.configure_oauth(path)
 
     def _confirm_disconnect(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Disconnect ONCA Sync?",
+        if confirm(
+            self, "Disconnect ONCA Sync?",
             "Local browser data stays on this computer. ONCA will revoke its Google "
             "token and stop syncing until you connect again.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
+        ):
             self.controller.disconnect_account()
 
     def _open_chrome_import(self) -> None:

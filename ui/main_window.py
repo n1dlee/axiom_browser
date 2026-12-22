@@ -5,13 +5,15 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
-from PyQt6.QtCore import QBuffer, QIODeviceBase, QTimer, QUrl, Qt
+from PyQt6.QtCore import QBuffer, QEvent, QIODeviceBase, QPoint, QTimer, QUrl, Qt
 from PyQt6.QtGui import QCloseEvent, QKeySequence, QShortcut, QIcon, QPixmap
 from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEnginePage
 from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
+from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWidgets import (
+    QApplication,
     QInputDialog, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QStackedWidget, QSplitter, QDialog, QMessageBox,
+    QStackedWidget, QSplitter, QDialog,
 )
 
 from core.engine import BrowserEngine
@@ -33,6 +35,7 @@ from storage.visit_recorder import VisitRecorder
 from storage.bookmarks_manager import BookmarksManager
 from system.settings_manager import SettingsManager
 from system.window_chrome import apply_native_window_chrome
+from system.window_frame import FrameZone, WindowFrame, custom_frame_supported
 from system.resource_manager import ResourceManager
 from system.favicon_manager import FaviconManager
 from system.brand import BRAND_NAME, LEGACY_DATA_DIR
@@ -41,14 +44,18 @@ from ui.address_bar import AxiomAddressBar
 from ui.find_bar import AxiomFindBar
 from ui.content_view import AxiomContentView
 from ui.bookmarks_bar import AxiomBookmarksBar
+from ui.bookmarks_page import AxiomBookmarksPage
 from ui.devtools_panel import AxiomDevToolsPanel
 from ui.settings_page import AxiomSettingsPage
-from ui.history_page import AxiomHistoryPage
+from ui.history_page import AxiomHistoryPage, host_of
 from ui.downloads_page import AxiomDownloadsPage
 from ui.download_bar import AxiomDownloadBar
-from ui.sidebar import AxiomSidebar
-from ui.theme import build_global_qss, _DEFAULT_CHROME_THEME, theme_tokens
+from ui.controls import confirm
+from ui.library_page import LibraryPage, favicon_pixmap
 from ui.newtab_widget import AxiomNewTabPage
+from ui.newtab_panels import RecentPage
+from ui.stylesheet import build_global_qss
+from ui.theme import _DEFAULT_CHROME_THEME, theme_tokens
 from ui.command_palette import AxiomCommandPalette, TabPaletteEntry
 from ui.panel_host import AxiomPanelHost, PanelContribution
 from ui.plugin_center import AxiomPluginCenter
@@ -59,10 +66,26 @@ from plugins.runtime import PluginRuntimeError
 _log = logging.getLogger(__name__)
 _ICON_PATH = Path(__file__).parent.parent / "assets" / "onca.png"
 
-_SPECIAL_URLS = frozenset({
-    "axiom://settings", "axiom://history", "axiom://downloads",
-    "axiom://extensions",
-})
+# Internal pages keep the axiom:// scheme; the address bar shows onca://.
+_INTERNAL_SCHEME = "axiom://"
+_PUBLIC_SCHEME = "onca://"
+_SPECIAL_PAGES = {
+    "axiom://settings": ("Settings", "settings"),
+    "axiom://history": ("History", "history"),
+    "axiom://downloads": ("Downloads", "download"),
+    "axiom://bookmarks": ("Bookmarks", "bookmark"),
+    "axiom://extensions": ("Extensions", "extensions"),
+}
+_RECENT_PAGES = 3
+_RECENT_LOOKBACK = 60
+
+
+def _internal_url(text: str) -> str:
+    """Return the internal page an address names, or ''."""
+    clean = text.strip().lower().rstrip("/")
+    if clean.startswith(_PUBLIC_SCHEME):
+        clean = _INTERNAL_SCHEME + clean.removeprefix(_PUBLIC_SCHEME)
+    return clean if clean in _SPECIAL_PAGES else ""
 
 
 def _downloads_dir() -> str:
@@ -80,6 +103,9 @@ def _data_path(filename: str) -> str:
 
 
 class AxiomMainWindow(QMainWindow):
+    # Set on Windows only; Qt delivers native events before __init__ is done.
+    _frame: Optional[WindowFrame] = None
+
     def __init__(self) -> None:
         super().__init__()
         self._settings = SettingsManager()
@@ -105,7 +131,6 @@ class AxiomMainWindow(QMainWindow):
         self._adblock: AdBlockInterceptor
         self._sync: SyncController
 
-        self._sidebar: AxiomSidebar
         self._tab_bar: AxiomTabBar
         self._address_bar: AxiomAddressBar
         self._find_bar: AxiomFindBar
@@ -141,10 +166,7 @@ class AxiomMainWindow(QMainWindow):
 
         self._initialize()
 
-    # ──────────────────────────────────────────────────────────────────
     # Setup
-    # ──────────────────────────────────────────────────────────────────
-
     def _initialize(self) -> None:
         # settings already loaded in __init__ before NavigationManager construction
         self._bookmarks.load()
@@ -181,8 +203,7 @@ class AxiomMainWindow(QMainWindow):
         self._register_shortcuts()
 
         # Apply the saved chrome theme on startup before the window is shown.
-        chrome_theme = self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME)
-        self._apply_ui_theme(chrome_theme)
+        self._apply_ui_theme(self._chrome_theme())
 
         self._resource_mgr = ResourceManager(
             self._tab_mgr,
@@ -208,17 +229,15 @@ class AxiomMainWindow(QMainWindow):
         self.setWindowTitle(BRAND_NAME)
         if _ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(_ICON_PATH)))
-        self.resize(
-            self._settings.get("window.width", 1280),
-            self._settings.get("window.height", 820),
-        )
         self.setMinimumSize(
             self._settings.get("window.min_width", 960),
             self._settings.get("window.min_height", 640),
         )
-        self.setStyleSheet(build_global_qss())
+        self._restore_window_size()
+        # Without this the first web page would make Qt recreate the native
+        # window, which flickers and loses the custom frame.
+        QQuickWidget(self).hide()
 
-        # ── Root: horizontal split (sidebar | browser area) ──────────
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
@@ -227,14 +246,6 @@ class AxiomMainWindow(QMainWindow):
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(0)
 
-        # Sidebar
-        self._sidebar = AxiomSidebar(self._adblock)
-        self._sidebar.set_collapsed(
-            self._settings.get("ui.sidebar_collapsed", False), emit=False
-        )
-        h_layout.addWidget(self._sidebar)
-
-        # ── Right area: vertical stack ───────────────────────────────
         right = QWidget()
         right.setObjectName("browser-area")
         v_layout = QVBoxLayout(right)
@@ -244,7 +255,7 @@ class AxiomMainWindow(QMainWindow):
         self._tab_bar = AxiomTabBar()
         v_layout.addWidget(self._tab_bar)
 
-        self._address_bar = AxiomAddressBar()
+        self._address_bar = AxiomAddressBar(self._adblock)
         v_layout.addWidget(self._address_bar)
 
         self._find_bar = AxiomFindBar()
@@ -275,17 +286,6 @@ class AxiomMainWindow(QMainWindow):
         v_layout.addWidget(self._download_bar)
 
         self._panel_host = AxiomPanelHost()
-        self._history_panel = AxiomHistoryPage(self._history, parent=self._panel_host)
-        self._history_panel.navigate_requested.connect(self._on_navigate)
-        self._downloads_panel = AxiomDownloadsPage(
-            self._downloads, parent=self._panel_host
-        )
-        self._panel_host.register_panel(
-            PanelContribution("history", "History", self._history_panel)
-        )
-        self._panel_host.register_panel(
-            PanelContribution("downloads", "Downloads", self._downloads_panel)
-        )
         self._workspace_splitter = QSplitter(Qt.Orientation.Horizontal)
         self._workspace_splitter.setChildrenCollapsible(False)
         self._workspace_splitter.addWidget(right)
@@ -300,8 +300,56 @@ class AxiomMainWindow(QMainWindow):
         self._palette.tab_requested.connect(self._switch_to_palette_tab)
         self._panel_host.panel_changed.connect(self._on_panel_changed)
 
-        # Sync sidebar active states
-        self._sidebar.set_bookmarks_active(bar_visible)
+        self._address_bar.set_bookmarks_bar_visible(bar_visible)
+        self._setup_window_frame()
+
+    def _restore_window_size(self) -> None:
+        width = self._settings.get("window.width", 1280)
+        height = self._settings.get("window.height", 820)
+        screen = self.screen().availableGeometry()
+        if width >= screen.width() or height >= screen.height():
+            # Earlier versions saved the maximized size, which left nothing
+            # to restore to.
+            width, height = round(screen.width() * 0.8), round(screen.height() * 0.85)
+        self.resize(width, height)
+        self.move(screen.center() - self.rect().center())
+
+    # Window frame
+    def _setup_window_frame(self) -> None:
+        """Put the window buttons into the tab strip where that is supported."""
+        if not custom_frame_supported():
+            return
+        controls = self._tab_bar.window_controls
+        controls.minimize_requested.connect(self.showMinimized)
+        controls.maximize_requested.connect(self._toggle_maximized)
+        controls.close_requested.connect(self.close)
+        controls.show()
+        self._frame = WindowFrame(
+            self, self._frame_zone, controls.show_maximize_hover, self._toggle_maximized
+        )
+        self._frame.refresh()
+
+    def _frame_zone(self, pos: QPoint) -> FrameZone:
+        strip = self._tab_bar
+        local = strip.mapFrom(self, pos)
+        if strip.isHidden() or not strip.rect().contains(local):
+            return FrameZone.CONTENT
+        return strip.frame_zone(local)
+
+    def _toggle_maximized(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def nativeEvent(self, event_type, message):
+        result = self._frame.handle(event_type, message) if self._frame else None
+        return result if result is not None else (False, 0)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._tab_bar.window_controls.set_maximized(self.isMaximized())
 
     def _register_native_commands(self) -> None:
         self._commands.register_many([
@@ -327,8 +375,8 @@ class AxiomMainWindow(QMainWindow):
                     "Save the active page to bookmarks", ("favorite", "save"), "Ctrl+D"),
             Command("view.bookmarks", "Toggle bookmarks bar", self._toggle_bookmarks_bar,
                     "Show or hide the bookmarks bar", ("favorites",), "Ctrl+Shift+B"),
-            Command("view.sidebar", "Collapse or expand sidebar", self._toggle_sidebar,
-                    "Give the active page more horizontal space", ("rail", "compact"), "Ctrl+\\"),
+            Command("view.bookmarks_page", "Open bookmarks", self._on_bookmarks_requested,
+                    "Browse saved pages", ("favorites", "saved"), "Ctrl+Shift+O"),
             Command("view.history", "Open history", self._on_history_requested,
                     "Browse visited pages", ("visited",), "Ctrl+H"),
             Command("view.downloads", "Open downloads", self._on_downloads_requested,
@@ -386,28 +434,32 @@ class AxiomMainWindow(QMainWindow):
         self._address_bar.downloads_requested.connect(self._on_downloads_requested)
         self._address_bar.print_requested.connect(self._print_page)
         self._address_bar.settings_requested.connect(self._on_settings_requested)
+        self._address_bar.bookmarks_requested.connect(self._on_bookmarks_requested)
+        self._address_bar.bookmarks_bar_toggled.connect(self._on_bookmarks_bar_toggled)
+        self._address_bar.adblock_toggled.connect(self._on_adblock_toggled)
+        self._address_bar.privacy_settings_requested.connect(
+            lambda: self._open_settings_section("Privacy")
+        )
+        self._address_bar.about_requested.connect(
+            lambda: self._open_settings_section("About")
+        )
         self._address_bar.sync_connect_requested.connect(self._sync.connect_account)
         self._address_bar.sync_now_requested.connect(self._sync.sync_now)
         self._address_bar.sync_disconnect_requested.connect(
             self._on_sync_disconnect_requested
         )
-        self._address_bar.sync_settings_requested.connect(self._on_sync_settings_requested)
-        self._address_bar.suggestions_requested.connect(self._on_suggestions_requested)
+        self._address_bar.sync_settings_requested.connect(
+            lambda: self._open_settings_section("Sync")
+        )
+        self._address_bar.suggestions_requested.connect(
+            lambda query: self._address_bar.set_suggestions(self._suggestions_for(query))
+        )
         self._address_bar.suggestion_activated.connect(self._on_suggestion_activated)
         self._address_bar.zoom_reset_requested.connect(self._reset_zoom)
 
         # Find in page
         self._find_bar.find_requested.connect(self._on_find_requested)
         self._find_bar.closed.connect(self._on_find_closed)
-
-        # Sidebar
-        self._sidebar.bookmarks_toggled.connect(self._on_bookmarks_bar_toggled)
-        self._sidebar.settings_requested.connect(self._on_settings_requested)
-        self._sidebar.adblock_toggled.connect(self._on_adblock_toggled)
-        self._sidebar.history_requested.connect(self._on_history_requested)
-        self._sidebar.downloads_requested.connect(self._on_downloads_requested)
-        self._sidebar.extensions_requested.connect(self._on_extensions_requested)
-        self._sidebar.collapsed_changed.connect(self._on_sidebar_collapsed_changed)
 
         # Missing bookmark icons are fetched from each site's own origin.
         self._favicon_mgr.favicon_ready.connect(self._on_favicon_ready)
@@ -441,8 +493,9 @@ class AxiomMainWindow(QMainWindow):
         QShortcut(QKeySequence("Alt+Right"),          self).activated.connect(self._on_forward)
         QShortcut(QKeySequence("Ctrl+H"),             self).activated.connect(self._on_history_requested)
         QShortcut(QKeySequence("Ctrl+J"),             self).activated.connect(self._on_downloads_requested)
+        QShortcut(QKeySequence("Ctrl+Shift+O"),       self).activated.connect(self._on_bookmarks_requested)
         QShortcut(QKeySequence("Ctrl+L"),             self).activated.connect(self._address_bar.focus_input)
-        QShortcut(QKeySequence("Ctrl+K"),             self).activated.connect(self._address_bar.focus_input)
+        QShortcut(QKeySequence("Ctrl+K"),             self).activated.connect(self._focus_search)
         QShortcut(QKeySequence(Qt.Key.Key_F6),         self).activated.connect(self._address_bar.focus_input)
         QShortcut(QKeySequence("Ctrl+Shift+P"),       self).activated.connect(self._open_command_palette)
         QShortcut(QKeySequence("Ctrl+Shift+A"),       self).activated.connect(self._open_tab_palette)
@@ -454,7 +507,6 @@ class AxiomMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+-"),             self).activated.connect(lambda: self._adjust_zoom(-0.1))
         QShortcut(QKeySequence("Ctrl+0"),             self).activated.connect(self._reset_zoom)
         QShortcut(QKeySequence("Ctrl+P"),             self).activated.connect(self._print_page)
-        QShortcut(QKeySequence("Ctrl+\\"),           self).activated.connect(self._toggle_sidebar)
         # Escape exits fullscreen (mirrors Chrome/Firefox behaviour)
         QShortcut(QKeySequence(Qt.Key.Key_Escape),    self).activated.connect(self._handle_escape)
 
@@ -479,11 +531,18 @@ class AxiomMainWindow(QMainWindow):
         index = (tab_ids.index(active_id) + step) % len(tab_ids)
         self._tab_mgr.switch_to(tab_ids[index])
 
-    def _on_suggestions_requested(self, query: str) -> None:
+    def _focus_search(self) -> None:
+        """Focus the big search field on a new tab, the address bar elsewhere."""
+        view = self._active_view()
+        if isinstance(view, AxiomNewTabPage):
+            view.focus_search()
+        else:
+            self._address_bar.focus_input()
+
+    def _suggestions_for(self, query: str) -> list[OmniboxSuggestion]:
         clean = query.strip()
         if not clean:
-            self._address_bar.set_suggestions([])
-            return
+            return []
         candidates: list[OmniboxCandidate] = []
         candidates.extend(
             OmniboxCandidate("bookmark", bookmark.title, bookmark.url)
@@ -502,9 +561,7 @@ class AxiomMainWindow(QMainWindow):
             for tab in self._tab_mgr.get_all_tabs()
             if tab.url and not tab.url.startswith(("data:", "axiom://"))
         )
-        self._address_bar.set_suggestions(
-            rank_omnibox_suggestions(clean, candidates, limit=8)
-        )
+        return rank_omnibox_suggestions(clean, candidates, limit=8)
 
     def _on_suggestion_activated(self, suggestion: OmniboxSuggestion) -> None:
         if suggestion.tab_id is not None:
@@ -512,18 +569,7 @@ class AxiomMainWindow(QMainWindow):
             return
         self._on_navigate(suggestion.value)
 
-    def _on_panel_changed(self, panel_id: str | None) -> None:
-        if panel_id is not None:
-            self._sidebar.set_active_section(panel_id)
-            QTimer.singleShot(0, self._refresh_active_web_surface)
-            return
-        active_id = self._tab_mgr.get_active_tab_id()
-        special_url = next(
-            (url for url, tab_id in self._special_tabs.items() if tab_id == active_id),
-            None,
-        )
-        section = special_url.removeprefix("axiom://") if special_url else None
-        self._sidebar.set_active_section(section)
+    def _on_panel_changed(self, _panel_id: str | None) -> None:
         QTimer.singleShot(0, self._refresh_active_web_surface)
 
     def _handle_escape(self) -> None:
@@ -534,13 +580,6 @@ class AxiomMainWindow(QMainWindow):
             self._panel_host.close_panel()
             return
         self._exit_fullscreen()
-
-    def _toggle_sidebar(self) -> None:
-        self._sidebar.toggle_collapsed()
-
-    def _on_sidebar_collapsed_changed(self, collapsed: bool) -> None:
-        self._settings.set("ui.sidebar_collapsed", collapsed)
-        QTimer.singleShot(0, self._refresh_active_web_surface)
 
     def _open_find(self) -> None:
         active_id = self._tab_mgr.get_active_tab_id()
@@ -570,9 +609,12 @@ class AxiomMainWindow(QMainWindow):
             view.findText("")
             view.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
-    def _active_content_view(self) -> Optional[AxiomContentView]:
+    def _active_view(self) -> Optional[QWidget]:
         active_id = self._tab_mgr.get_active_tab_id()
-        view = self._views.get(active_id) if active_id is not None else None
+        return self._views.get(active_id) if active_id is not None else None
+
+    def _active_content_view(self) -> Optional[AxiomContentView]:
+        view = self._active_view()
         return view if isinstance(view, AxiomContentView) else None
 
     @staticmethod
@@ -663,7 +705,7 @@ class AxiomMainWindow(QMainWindow):
             active_id: Optional[int] = None
             for ts in restored:
                 # Don't restore special tabs — open home page instead
-                url = ts.url if ts.url not in _SPECIAL_URLS else self._settings.get("startup.home_url", "https://www.google.com")
+                url = ts.url if ts.url not in _SPECIAL_PAGES else self._settings.get("startup.home_url", "https://www.google.com")
                 tab_id = self._tab_mgr.create_tab(url)
                 # Restore the saved title immediately so the tab strip is
                 # readable before the page finishes loading (async title
@@ -707,13 +749,18 @@ class AxiomMainWindow(QMainWindow):
 
     def _create_newtab_view(self, tab_id: int) -> AxiomNewTabPage:
         """Create a lightweight dashboard without allocating a Chromium page."""
-        page = AxiomNewTabPage(
-            self._bookmarks.get_flat(),
-            background_path=self._settings.get("theme.background_path", ""),
-            preset=self._settings.get("theme.preset", "Quiet Graphite"),
-            parent=self._stack,
-        )
+        page = AxiomNewTabPage(self._chrome_theme(), parent=self._stack)
         page.navigate_requested.connect(self._on_navigate)
+        page.suggestions_requested.connect(
+            lambda query: page.search.set_suggestions(self._suggestions_for(query))
+        )
+        page.suggestion_activated.connect(self._on_suggestion_activated)
+        page.theme_chosen.connect(self._on_chrome_theme_changed)
+        page.recent_toggled.connect(self._on_recent_toggled)
+        page.appearance_requested.connect(
+            lambda: self._open_settings_section("Appearance")
+        )
+        self._refresh_new_tab(page)
         self._stack.addWidget(page)
         self._views[tab_id] = page
         self._newtab_tab_ids.add(tab_id)
@@ -721,65 +768,68 @@ class AxiomMainWindow(QMainWindow):
 
     def _create_special_view(self, tab_id: int, url: str) -> QWidget:
         """Create the appropriate widget for an axiom:// URL."""
-        if url == "axiom://settings":
-            page: QWidget = AxiomSettingsPage(
-                self._adblock,
-                self._settings,
-                self._bookmarks,
-                self._history,
-                self._sync,
-                parent=self._stack,
-            )
-            assert isinstance(page, AxiomSettingsPage)
-            page.home_url_changed.connect(self._on_home_url_changed)
-            page.search_engine_changed.connect(self._on_search_engine_changed)
-            page.adblock_toggled.connect(self._on_adblock_toggled)
-            page.restore_session_toggled.connect(self._on_restore_session_toggled)
-            page.bookmarks_bar_toggled.connect(self._on_bookmarks_bar_toggled)
-            page.bookmarks_imported.connect(self._on_bookmarks_imported)
-            page.background_path_changed.connect(self._on_background_path_changed)
-            page.theme_preset_changed.connect(self._on_theme_preset_changed)
-            page.chrome_theme_changed.connect(self._on_chrome_theme_changed)
-            page.chrome_imported.connect(self._on_chrome_profile_imported)
-            self._settings_page = page
-            title = "Settings"
-
-        elif url == "axiom://history":
-            page = AxiomHistoryPage(self._history, parent=self._stack)
-            assert isinstance(page, AxiomHistoryPage)
-            page.navigate_requested.connect(self._on_navigate)
-            title = "History"
-
-        elif url == "axiom://downloads":
-            page = AxiomDownloadsPage(self._downloads, parent=self._stack)
-            title = "Downloads"
-
-        elif url == "axiom://extensions":
-            page = AxiomPluginCenter(self._plugin_mgr, parent=self._stack)
-            assert isinstance(page, AxiomPluginCenter)
-            page.contributions_changed.connect(self._sync_plugin_contributions)
-            self._plugin_center = page
-            title = "Extensions"
-
-        else:
-            raise ValueError(f"Unknown special URL: {url}")
-
-        apply_theme = getattr(page, "apply_theme", None)
-        if callable(apply_theme):
-            apply_theme(self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME))
-
+        factories = {
+            "axiom://settings": self._create_settings_page,
+            "axiom://history": self._create_history_page,
+            "axiom://downloads": lambda: AxiomDownloadsPage(self._downloads, parent=self._stack),
+            "axiom://bookmarks": self._create_bookmarks_page,
+            "axiom://extensions": self._create_plugin_center,
+        }
+        page = factories[url]()
+        page.apply_theme(self._chrome_theme())
         self._stack.addWidget(page)
         self._views[tab_id] = page
         self._special_tabs[url] = tab_id
+        title, icon = _SPECIAL_PAGES[url]
         self._tab_bar.update_tab_title(tab_id, title)
+        self._tab_bar.set_shell_icon(tab_id, icon)
         return page
 
-    # ──────────────────────────────────────────────────────────────────
-    # Special tab helpers
-    # ──────────────────────────────────────────────────────────────────
+    def _create_settings_page(self) -> AxiomSettingsPage:
+        page = AxiomSettingsPage(
+            self._adblock,
+            self._settings,
+            self._bookmarks,
+            self._history,
+            self._sync,
+            parent=self._stack,
+        )
+        page.home_url_changed.connect(self._on_home_url_changed)
+        page.search_engine_changed.connect(self._on_search_engine_changed)
+        page.adblock_toggled.connect(self._on_adblock_toggled)
+        page.restore_session_toggled.connect(self._on_restore_session_toggled)
+        page.bookmarks_bar_toggled.connect(self._on_bookmarks_bar_toggled)
+        page.bookmarks_imported.connect(self._on_bookmarks_imported)
+        page.background_path_changed.connect(self._on_background_path_changed)
+        page.recent_toggled.connect(self._on_recent_toggled)
+        page.chrome_theme_changed.connect(self._on_chrome_theme_changed)
+        page.chrome_imported.connect(self._on_chrome_profile_imported)
+        page.history_cleared.connect(self._sync.schedule_sync)
+        self._settings_page = page
+        return page
 
+    def _create_history_page(self) -> AxiomHistoryPage:
+        page = AxiomHistoryPage(self._history, parent=self._stack)
+        page.navigate_requested.connect(self._on_navigate)
+        return page
+
+    def _create_bookmarks_page(self) -> AxiomBookmarksPage:
+        page = AxiomBookmarksPage(self._bookmarks, parent=self._stack)
+        page.navigate_requested.connect(self._on_navigate)
+        page.bookmark_removed.connect(self._on_bookmark_removed)
+        page.transfer_requested.connect(lambda: self._open_settings_section("Bookmarks"))
+        return page
+
+    def _create_plugin_center(self) -> AxiomPluginCenter:
+        page = AxiomPluginCenter(self._plugin_mgr, parent=self._stack)
+        page.contributions_changed.connect(self._sync_plugin_contributions)
+        self._plugin_center = page
+        return page
+
+    # Special tab helpers
     def _open_special_tab(self, url: str) -> None:
         """Switch to an existing axiom:// tab or create a new one."""
+        self._panel_host.close_panel()
         tab_id = self._special_tabs.get(url)
         if tab_id is not None and tab_id in self._views:
             # Already the active tab — skip the switch so we don't trigger a
@@ -794,16 +844,21 @@ class AxiomMainWindow(QMainWindow):
         self._tab_mgr.switch_to(new_id)
         self._tab_bar.set_active_tab(new_id)
 
-    def _open_settings_tab(self) -> None:
-        self._open_special_tab("axiom://settings")
+    def _open_settings_section(self, name: str) -> None:
+        self._on_settings_requested()
+        if self._settings_page is not None:
+            self._settings_page.show_section(name)
 
-    # ──────────────────────────────────────────────────────────────────
+    def _refresh_page(self, url: str) -> None:
+        """Reload an internal page that is on screen; others reload when shown."""
+        view = self._views.get(self._special_tabs.get(url, -1))
+        if isinstance(view, LibraryPage) and view is self._active_view():
+            view.refresh()
+
     # TabManager slots
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_tab_created(self, tab_id: int, url: str) -> None:
-        self._tab_bar.add_tab(tab_id, "New Tab")
-        if url in _SPECIAL_URLS:
+        self._tab_bar.add_tab(tab_id, "New tab")
+        if url in _SPECIAL_PAGES:
             self._create_special_view(tab_id, url)
         elif not url and not self._creating_web_popup:
             self._create_newtab_view(tab_id)
@@ -846,10 +901,11 @@ class AxiomMainWindow(QMainWindow):
             (u for u, tid in self._special_tabs.items() if tid == tab_id), None
         )
         if special_url is not None:
-            section = special_url.removeprefix("axiom://")
-            self._sidebar.set_active_section(section)
             # Special page: show its URL, disable nav buttons, refresh content
-            self._address_bar.update_url(special_url)
+            self._address_bar.update_url(
+                special_url.replace(_INTERNAL_SCHEME, _PUBLIC_SCHEME, 1),
+                _SPECIAL_PAGES[special_url][1],
+            )
             self._address_bar.set_back_enabled(False)
             self._address_bar.set_forward_enabled(False)
             self._address_bar.set_loading(False)
@@ -860,12 +916,9 @@ class AxiomMainWindow(QMainWindow):
             view = self._views[tab_id]
             if isinstance(view, AxiomSettingsPage):
                 view.refresh(self._bookmarks_bar.isVisible())
-            elif isinstance(view, AxiomHistoryPage):
-                view.refresh()
-            elif isinstance(view, AxiomDownloadsPage):
+            elif isinstance(view, LibraryPage):
                 view.refresh()
         else:
-            self._sidebar.set_active_section(self._panel_host.active_panel_id)
             url = self._nav_mgr.get_current_url(tab_id) or ""
             display_url = "" if url.startswith("data:") else url
             self._address_bar.update_url(display_url)
@@ -876,6 +929,8 @@ class AxiomMainWindow(QMainWindow):
                 self._apply_saved_zoom(view, url)
             else:
                 self._address_bar.set_zoom_factor(1.0)
+            if isinstance(view, AxiomNewTabPage):
+                self._refresh_new_tab(view)
             if self._devtools_panel.is_open() and isinstance(view, AxiomContentView):
                 self._devtools_panel.open_for(self._engine.profile, view.page())
 
@@ -896,10 +951,7 @@ class AxiomMainWindow(QMainWindow):
         if isinstance(view, AxiomContentView):
             view.resume()
 
-    # ──────────────────────────────────────────────────────────────────
     # Tab bar slots
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_tab_bar_changed(self, tab_id: int) -> None:
         self._tab_mgr.switch_to(tab_id)
 
@@ -921,7 +973,7 @@ class AxiomMainWindow(QMainWindow):
         tab_id = self._tab_mgr.create_tab("")
         self._tab_mgr.switch_to(tab_id)
         self._tab_bar.set_active_tab(tab_id)
-        QTimer.singleShot(0, self._address_bar.focus_input)
+        QTimer.singleShot(0, self._focus_search)
 
     def _open_url_in_new_tab(self, url: str) -> None:
         """Open toolbar account destinations without replacing the current page."""
@@ -980,10 +1032,7 @@ class AxiomMainWindow(QMainWindow):
         if isinstance(new_view, AxiomContentView):
             requesting_view.accept_new_page(new_view.page())
 
-    # ──────────────────────────────────────────────────────────────────
     # Fullscreen
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_fullscreen_requested(self, request) -> None:
         """Handle fullscreen API requests from web pages (YouTube, Netflix…).
 
@@ -998,7 +1047,6 @@ class AxiomMainWindow(QMainWindow):
             self._fs_was_maximized      = self.isMaximized()
             self._fs_bookmarks_visible  = self._bookmarks_bar.isVisible()
             self._fs_find_visible       = self._find_bar.isVisible()
-            self._sidebar.hide()
             self._tab_bar.hide()
             self._address_bar.hide()
             self._find_bar.hide()
@@ -1012,7 +1060,6 @@ class AxiomMainWindow(QMainWindow):
                 self.showMaximized()
             else:
                 self.showNormal()
-            self._sidebar.show()
             self._tab_bar.show()
             self._address_bar.show()
             if getattr(self, "_fs_find_visible", False):
@@ -1033,15 +1080,12 @@ class AxiomMainWindow(QMainWindow):
                 view.page().WebAction.ExitFullScreen
             )
 
-    # ──────────────────────────────────────────────────────────────────
     # Address bar slots
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_navigate(self, text: str) -> None:
         # Special internal URLs
-        clean = text.strip().lower()
-        if clean in _SPECIAL_URLS:
-            self._open_special_tab(clean)
+        internal = _internal_url(text)
+        if internal:
+            self._open_special_tab(internal)
             return
 
         active_id = self._tab_mgr.get_active_tab_id()
@@ -1094,16 +1138,9 @@ class AxiomMainWindow(QMainWindow):
             else:
                 view.reload()
         elif isinstance(view, AxiomNewTabPage):
-            view.refresh(
-                self._bookmarks.get_flat(),
-                self._settings.get("theme.background_path", ""),
-                self._settings.get("theme.preset", "Quiet Graphite"),
-            )
+            self._refresh_new_tab(view)
 
-    # ──────────────────────────────────────────────────────────────────
     # Content view slots
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_title_changed(self, tab_id: int, title: str) -> None:
         if title and not self._closing:
             self._visits.set_title(tab_id, title)
@@ -1178,7 +1215,6 @@ class AxiomMainWindow(QMainWindow):
             if self._bookmarks.contains(url):
                 favicon_b64 = self._capture_favicon(view)
                 if self._bookmarks.update_favicon(url, favicon_b64):
-                    self._invalidate_newtab_prewarm()
                     self._favicon_refresh_timer.start()
 
     def _update_nav_buttons(self, tab_id: int) -> None:
@@ -1192,28 +1228,57 @@ class AxiomMainWindow(QMainWindow):
             self._address_bar.set_back_enabled(False)
             self._address_bar.set_forward_enabled(False)
 
-    # ──────────────────────────────────────────────────────────────────
     # Bookmarks
-    # ──────────────────────────────────────────────────────────────────
+    def _refresh_new_tab(self, page: AxiomNewTabPage) -> None:
+        page.refresh(
+            self._recent_pages(),
+            self._settings.get("theme.background_path", ""),
+            self._settings.get("newtab.show_recent", True),
+        )
 
-    def _invalidate_newtab_prewarm(self) -> None:
-        """Refresh every lightweight dashboard after settings/data changes."""
-        bookmarks = self._bookmarks.get_flat()
-        background = self._settings.get("theme.background_path", "")
-        preset = self._settings.get("theme.preset", "Quiet Graphite")
+    def _refresh_new_tabs(self) -> None:
         for tab_id in tuple(self._newtab_tab_ids):
             view = self._views.get(tab_id)
             if isinstance(view, AxiomNewTabPage):
-                view.refresh(bookmarks, background, preset)
+                self._refresh_new_tab(view)
+
+    def _recent_pages(self) -> list[RecentPage]:
+        """The latest distinct pages from history, with icons ONCA already has."""
+        icons = {
+            host_of(bookmark.url): bookmark.favicon_b64
+            for bookmark in self._bookmarks.get_flat() if bookmark.favicon_b64
+        }
+        pages: dict[str, RecentPage] = {}
+        for entry in self._history.get_recent(limit=_RECENT_LOOKBACK):
+            if entry.url in pages:
+                continue
+            host = host_of(entry.url)
+            icon = QIcon(favicon_pixmap(icons[host])) if host in icons else QIcon()
+            pages[entry.url] = RecentPage(
+                entry.url, entry.title or entry.url, host.removeprefix("www."),
+                entry.timestamp, icon,
+            )
+            if len(pages) == _RECENT_PAGES:
+                break
+        return list(pages.values())
+
+    def _refresh_bookmark_surfaces(self) -> None:
+        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
+        self._refresh_page("axiom://bookmarks")
+
+    def _on_recent_toggled(self, visible: bool) -> None:
+        self._settings.set("newtab.show_recent", visible)
+        self._refresh_new_tabs()
+        self._refresh_settings_page()
+        self._sync.schedule_sync()
+
+    def _refresh_settings_page(self) -> None:
+        if self._settings_page is not None:
+            self._settings_page.refresh(self._settings.get("bookmarks_bar_visible", False))
 
     def _on_background_path_changed(self, path: str) -> None:
         self._settings.set("theme.background_path", path)
-        self._invalidate_newtab_prewarm()
-
-    def _on_theme_preset_changed(self, preset: str) -> None:
-        self._settings.set("theme.preset", preset)
-        self._invalidate_newtab_prewarm()
-        self._sync.schedule_sync()
+        self._refresh_new_tabs()
 
     def _on_chrome_theme_changed(self, theme_name: str) -> None:
         """Apply a new browser chrome colour theme instantly, no restart needed."""
@@ -1221,15 +1286,16 @@ class AxiomMainWindow(QMainWindow):
         self._apply_ui_theme(theme_name)
         self._sync.schedule_sync()
 
+    def _chrome_theme(self) -> str:
+        return self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME)
+
     def _apply_ui_theme(self, theme_name: str) -> None:
-        self.setStyleSheet(build_global_qss(theme_name))
-        self._sidebar.apply_theme(theme_name)
+        # On the application, because suggestion popups have no parent window.
+        QApplication.instance().setStyleSheet(build_global_qss(theme_name))
         self._tab_bar.apply_theme(theme_name)
         self._address_bar.apply_theme(theme_name)
         themed_pages = list(self._views.values())
         themed_pages.extend((
-            self._history_panel,
-            self._downloads_panel,
             self._bookmarks_bar,
             self._find_bar,
             self._download_bar,
@@ -1242,12 +1308,11 @@ class AxiomMainWindow(QMainWindow):
         self._apply_native_chrome()
 
     def _apply_native_chrome(self) -> None:
-        theme_name = self._settings.get("ui.chrome_theme", _DEFAULT_CHROME_THEME)
-        tokens = theme_tokens(theme_name)
+        tokens = theme_tokens(self._chrome_theme())
         apply_native_window_chrome(
             self,
-            caption=tokens["surface_1"],
-            border=tokens["border_med"],
+            caption=tokens["chrome"],
+            border=tokens["border"],
             text=tokens["text_primary"],
             dark=tokens["mode"] == "dark",
         )
@@ -1259,44 +1324,35 @@ class AxiomMainWindow(QMainWindow):
             if not self._bookmarks_bar.isVisible():
                 self._on_bookmarks_bar_toggled(True)
             self._queue_missing_favicons()
-            self._invalidate_newtab_prewarm()
             self._sync.schedule_sync()
 
     def _on_chrome_profile_imported(self, result) -> None:
         if getattr(result, "bookmarks_added", 0):
             self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
             self._queue_missing_favicons()
-            self._invalidate_newtab_prewarm()
-        if getattr(result, "history_added", 0):
-            self._history_panel.refresh()
         self._sync.schedule_sync()
 
     def _on_bookmark_removed(self, url: str) -> None:
         self._bookmarks.remove(url)
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         active_url, _, _ = self._active_page_info()
         if active_url == url:
             self._address_bar.set_bookmarked(False)
         self._sync.schedule_sync()
 
-    # ── Folder handlers ───────────────────────────────────────────────
-
     def _on_folder_created(self, title: str) -> None:
         self._bookmarks.add_folder(title)
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         self._sync.schedule_sync()
 
     def _on_folder_deleted(self, title: str) -> None:
         self._bookmarks.remove_folder(title)
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         self._sync.schedule_sync()
 
     def _on_folder_renamed(self, old_title: str, new_title: str) -> None:
         self._bookmarks.rename_folder(old_title, new_title)
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         self._sync.schedule_sync()
 
     def _on_add_to_folder_requested(self, folder_title: str) -> None:
@@ -1306,8 +1362,7 @@ class AxiomMainWindow(QMainWindow):
             return
         favicon = self._capture_favicon(view)
         self._bookmarks.add(url, title, favicon, folder_title=folder_title)
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         if not favicon:
             self._favicon_mgr.request_missing([url])
         self._sync.schedule_sync()
@@ -1318,8 +1373,7 @@ class AxiomMainWindow(QMainWindow):
             return
         favicon = self._capture_favicon(view)
         self._bookmarks.add(url, title, favicon)
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         self._address_bar.set_bookmarked(True)
         if not favicon:
             self._favicon_mgr.request_missing([url])
@@ -1338,11 +1392,8 @@ class AxiomMainWindow(QMainWindow):
             self._address_bar.set_bookmarked(True)
             if not favicon:
                 self._favicon_mgr.request_missing([url])
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        self._invalidate_newtab_prewarm()
+        self._refresh_bookmark_surfaces()
         self._sync.schedule_sync()
-
-    # ── Bookmark helpers ──────────────────────────────────────────────
 
     def _active_page_info(self) -> tuple[str, str, Optional["AxiomContentView"]]:
         """Return (url, title, view) for the active tab, or ("", "", None) if unavailable."""
@@ -1384,35 +1435,24 @@ class AxiomMainWindow(QMainWindow):
 
     def _on_favicon_ready(self, url: str, favicon_b64: str) -> None:
         if self._bookmarks.update_favicon(url, favicon_b64):
-            self._invalidate_newtab_prewarm()
             self._favicon_refresh_timer.start()
 
     def _refresh_favicon_surfaces(self) -> None:
-        """Update bookmark chips and every live native New Tab dashboard."""
-        self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
-        bookmarks = self._bookmarks.get_flat()
-        for tab_id in tuple(self._newtab_tab_ids):
-            view = self._views.get(tab_id)
-            if isinstance(view, AxiomNewTabPage):
-                view.refresh(bookmarks)
+        """Show newly fetched site icons."""
+        self._refresh_bookmark_surfaces()
+        self._refresh_new_tabs()
 
     def _toggle_bookmarks_bar(self) -> None:
         self._on_bookmarks_bar_toggled(not self._bookmarks_bar.isVisible())
 
     def _on_bookmarks_bar_toggled(self, visible: bool) -> None:
         self._bookmarks_bar.setVisible(visible)
-        self._sidebar.set_bookmarks_active(visible)
+        self._address_bar.set_bookmarks_bar_visible(visible)
         self._settings.set("bookmarks_bar_visible", visible)
-        # Keep settings page in sync if currently open
-        settings_id = self._special_tabs.get("axiom://settings")
-        if settings_id is not None and self._settings_page is not None:
-            self._settings_page.refresh(visible)
+        self._refresh_settings_page()
         self._sync.schedule_sync()
 
-    # ──────────────────────────────────────────────────────────────────
     # DevTools
-    # ──────────────────────────────────────────────────────────────────
-
     def _toggle_devtools(self) -> None:
         if self._devtools_panel.is_open():
             self._devtools_panel.close_panel()
@@ -1422,47 +1462,33 @@ class AxiomMainWindow(QMainWindow):
             if isinstance(view, AxiomContentView):
                 self._devtools_panel.open_for(self._engine.profile, view.page())
 
-    # ──────────────────────────────────────────────────────────────────
     # Adblock
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_adblock_toggled(self, enabled: bool) -> None:
         self._adblock.enabled = enabled
         self._settings.set("adblock_enabled", enabled)
+        self._address_bar.refresh_shield()
+        self._refresh_settings_page()
         self._sync.schedule_sync()
 
-    # ──────────────────────────────────────────────────────────────────
     # Settings handlers (from AxiomSettingsPage signals)
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_settings_requested(self) -> None:
-        self._panel_host.close_panel()
         self._open_special_tab("axiom://settings")
-
-    def _on_sync_settings_requested(self) -> None:
-        self._panel_host.close_panel()
-        self._open_special_tab("axiom://settings")
-        if self._settings_page is not None:
-            self._settings_page.show_section("Sync")
 
     def _on_sync_disconnect_requested(self) -> None:
-        answer = QMessageBox.question(
+        if confirm(
             self,
             "Disconnect ONCA Sync?",
             "Local data stays on this computer. ONCA will revoke its Google token "
             "and stop syncing until you reconnect.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
+        ):
             self._sync.disconnect_account()
 
     def _on_sync_data_applied(self, changed: dict) -> None:
         if changed.get("bookmarks"):
-            self._bookmarks_bar.load_bookmarks(self._bookmarks.get_all())
+            self._refresh_bookmark_surfaces()
             self._queue_missing_favicons()
         if changed.get("history"):
-            self._history_panel.refresh()
+            self._refresh_page("axiom://history")
         if changed.get("settings"):
             self._nav_mgr.set_search_url(self._settings.get(
                 "search.engine_url", "https://www.google.com/search?q={}"
@@ -1470,25 +1496,22 @@ class AxiomMainWindow(QMainWindow):
             self._adblock.enabled = self._settings.get("adblock_enabled", True)
             visible = self._settings.get("bookmarks_bar_visible", False)
             self._bookmarks_bar.setVisible(visible)
-            self._sidebar.set_bookmarks_active(visible)
-            self._apply_ui_theme(self._settings.get(
-                "ui.chrome_theme", _DEFAULT_CHROME_THEME
-            ))
-        if changed.get("bookmarks") or changed.get("settings"):
-            self._invalidate_newtab_prewarm()
-        if self._settings_page is not None:
-            self._settings_page.refresh(self._bookmarks_bar.isVisible())
+            self._address_bar.set_bookmarks_bar_visible(visible)
+            self._address_bar.refresh_shield()
+            self._apply_ui_theme(self._chrome_theme())
+        self._refresh_new_tabs()
+        self._refresh_settings_page()
 
     def _on_history_requested(self) -> None:
-        self._history_panel.refresh()
-        self._panel_host.show_panel("history")
+        self._open_special_tab("axiom://history")
 
     def _on_downloads_requested(self) -> None:
-        self._downloads_panel.refresh()
-        self._panel_host.show_panel("downloads")
+        self._open_special_tab("axiom://downloads")
+
+    def _on_bookmarks_requested(self) -> None:
+        self._open_special_tab("axiom://bookmarks")
 
     def _on_extensions_requested(self) -> None:
-        self._panel_host.close_panel()
         self._open_special_tab("axiom://extensions")
 
     def _sync_plugin_contributions(self) -> None:
@@ -1579,17 +1602,14 @@ class AxiomMainWindow(QMainWindow):
         self._settings.set("search.engine_url", url)
         # Keep NavigationManager in sync so searches use the new engine immediately.
         self._nav_mgr.set_search_url(url)
-        self._invalidate_newtab_prewarm()
+        self._refresh_new_tabs()
         self._sync.schedule_sync()
 
     def _on_restore_session_toggled(self, enabled: bool) -> None:
         self._settings.set("startup.restore_session", enabled)
         self._sync.schedule_sync()
 
-    # ──────────────────────────────────────────────────────────────────
     # Downloads
-    # ──────────────────────────────────────────────────────────────────
-
     def _on_download_requested(self, download: QWebEngineDownloadRequest) -> None:
         download_dir = self._settings.get("downloads.save_directory") or _downloads_dir()
         filename = unique_download_name(
@@ -1619,6 +1639,7 @@ class AxiomMainWindow(QMainWindow):
             self._active_download_paths.discard(save_path)
             if not self._closing:
                 self._downloads.update_status(dl_id, self._dl_status(download))
+                self._refresh_page("axiom://downloads")
 
         download.receivedBytesChanged.connect(record_progress)
         download.isFinishedChanged.connect(record_finish)
@@ -1634,19 +1655,13 @@ class AxiomMainWindow(QMainWindow):
             return DownloadStatus.CANCELLED
         return DownloadStatus.FAILED
 
-    # ──────────────────────────────────────────────────────────────────
     # Memory management
-    # ──────────────────────────────────────────────────────────────────
-
     def _check_memory_pressure(self) -> None:
         if self._resource_mgr.should_suspend_tabs():
             for tab_id in self._resource_mgr.get_suspension_candidates()[:2]:
                 self._tab_mgr.suspend_tab(tab_id)
 
-    # ──────────────────────────────────────────────────────────────────
     # Window lifecycle
-    # ──────────────────────────────────────────────────────────────────
-
     def _schedule_autosave(self, *_args: object) -> None:
         if not self._closing and not self._autosave_timer.isActive():
             self._autosave_timer.start()
@@ -1661,7 +1676,7 @@ class AxiomMainWindow(QMainWindow):
         sessions = [
             TabSession(url=t.url, title=t.title, is_active=(t.tab_id == active_id))
             for t in all_tabs
-            if t.url not in _SPECIAL_URLS   # don't persist internal pages
+            if t.url not in _SPECIAL_PAGES   # don't persist internal pages
         ]
         try:
             self._session.save_session(sessions)
@@ -1679,8 +1694,11 @@ class AxiomMainWindow(QMainWindow):
         self._history.close()
         self._downloads.close()
 
-        self._settings.set("window.width", self.width())
-        self._settings.set("window.height", self.height())
+        size = self.size()
+        if self.isMaximized() or self.isFullScreen():
+            size = self.normalGeometry().size()
+        self._settings.set("window.width", size.width())
+        self._settings.set("window.height", size.height())
         try:
             self._settings.save()
         except OSError as exc:

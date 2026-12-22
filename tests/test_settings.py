@@ -17,7 +17,7 @@ def test_invalid_section_type_is_ignored(tmp_path) -> None:
     path.write_text(json.dumps({"theme": "broken"}), encoding="utf-8")
     manager = SettingsManager(str(path))
     manager.load()
-    assert manager.get("theme.preset") == DEFAULT_SETTINGS["theme"]["preset"]
+    assert manager.get("theme") == DEFAULT_SETTINGS["theme"]
 
 
 def test_invalid_scalar_type_is_ignored(tmp_path) -> None:
@@ -31,47 +31,42 @@ def test_invalid_scalar_type_is_ignored(tmp_path) -> None:
 def test_settings_save_is_atomic_and_supports_bare_filename(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     manager = SettingsManager("settings.json")
-    manager.set("ui.chrome_theme", "Indigo Blue")
+    manager.set("ui.chrome_theme", "Emerald")
     manager.save()
 
     assert not (tmp_path / "settings.json.tmp").exists()
     reloaded = SettingsManager("settings.json")
     reloaded.load()
-    assert reloaded.get("ui.chrome_theme") == "Indigo Blue"
+    assert reloaded.get("ui.chrome_theme") == "Emerald"
 
 
-def test_legacy_visual_profile_migrates_to_onca_v3(tmp_path) -> None:
+def test_older_design_moves_to_midnight_once(tmp_path) -> None:
     path = tmp_path / "settings.json"
     path.write_text(
         json.dumps({
             "bookmarks_bar_visible": True,
             "theme": {"preset": "Neo Noir", "background_path": "kept.png"},
-            "ui": {"chrome_theme": "Crimson Red"},
+            "ui": {
+                "design_version": 3, "chrome_theme": "Crimson Red",
+                "sidebar_collapsed": True,
+            },
         }),
         encoding="utf-8",
     )
     manager = SettingsManager(str(path))
     manager.load()
-    assert manager.get("ui.design_version") == 3
-    assert manager.get("ui.chrome_theme") == "Crimson Red"
-    assert manager.get("bookmarks_bar_visible") is False
-    assert manager.get("theme.preset") == "Quiet Graphite"
+
+    assert manager.get("ui.design_version") == 4
+    assert manager.get("ui.chrome_theme") == "Periwinkle"
+    assert manager.get("ui.sidebar_collapsed") is None
+    assert manager.get("theme.preset") is None
+    assert manager.get("bookmarks_bar_visible") is True
     assert manager.get("theme.background_path") == "kept.png"
 
-
-def test_v2_default_shell_migrates_to_onca_oxblood(tmp_path) -> None:
-    path = tmp_path / "settings.json"
-    path.write_text(
-        json.dumps({
-            "ui": {"design_version": 2, "chrome_theme": "Indigo Blue"},
-        }),
-        encoding="utf-8",
-    )
-    manager = SettingsManager(str(path))
+    manager.set("ui.chrome_theme", "Crimson Red")
+    manager.save()
     manager.load()
-
-    assert manager.get("ui.design_version") == 3
-    assert manager.get("ui.chrome_theme") == "ONCA Oxblood"
+    assert manager.get("ui.chrome_theme") == "Crimson Red"
 
 
 def test_native_chrome_colorref_uses_windows_byte_order() -> None:
@@ -84,4 +79,3 @@ def test_zoom_settings_have_safe_defaults(tmp_path) -> None:
 
     assert manager.get("zoom.default_factor") == 1.0
     assert manager.get("zoom.per_host") == {}
-    assert manager.get("ui.sidebar_collapsed") is False

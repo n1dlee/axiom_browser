@@ -2,121 +2,62 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal, Qt
-from PyQt6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
-)
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton
 
 from plugins.manager import PluginManager, PluginRecord
 from plugins.manifest import load_manifest
 from plugins.runtime import PluginRuntimeError
-from ui.brand_surface import OncaContourOverlay
+from ui.controls import ToggleSwitch, retint
+from ui.rows import SettingRow
+from ui.library_page import LibraryPage
 
 
-class AxiomPluginCenter(QWidget):
+class AxiomPluginCenter(LibraryPage):
     contributions_changed = pyqtSignal()
 
     def __init__(self, manager: PluginManager, parent=None) -> None:
-        super().__init__(parent)
+        super().__init__("Extensions", parent)
         self._manager = manager
-        self.setObjectName("extensions-page")
-        root = QVBoxLayout(self)
-        root.setContentsMargins(32, 28, 32, 28)
-        root.setSpacing(16)
-        header = QHBoxLayout()
-        title = QLabel("Extensions & plugins")
-        title.setObjectName("page-title")
         install = QPushButton("Install package…")
         install.setObjectName("primary-btn")
         install.setAccessibleName("Install extension from folder")
         install.clicked.connect(self._install)
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(install)
-        root.addLayout(header)
-        intro = QLabel(
-            "Add capabilities without bloating the browser. Every package runs in an "
-            "isolated process and declares its permissions before installation."
+        self.add_header_widget(install)
+        self.add_intro(
+            "Every package runs in its own process and declares its permissions "
+            "before installation."
         )
-        intro.setWordWrap(True)
-        intro.setObjectName("page-subtitle")
-        root.addWidget(intro)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._list = QWidget()
-        self._list_layout = QVBoxLayout(self._list)
-        self._list_layout.setContentsMargins(0, 0, 0, 0)
-        self._list_layout.setSpacing(10)
-        scroll.setWidget(self._list)
-        root.addWidget(scroll, 1)
         self.refresh()
-        self._contours = OncaContourOverlay(self)
-
-    def apply_theme(self, theme_name: str) -> None:
-        self._contours.apply_theme(theme_name)
 
     def refresh(self) -> None:
-        while self._list_layout.count():
-            item = self._list_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        records = self._manager.records()
-        if not records:
-            empty = QLabel(
-                "No extensions installed yet.\n\n"
-                "Install a local ONCA Plugin API v1 package to add commands, panels, "
-                "or browser actions."
-            )
-            empty.setObjectName("empty-state")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._list_layout.addWidget(empty)
-        for record in records:
-            self._list_layout.addWidget(self._card(record))
-        self._list_layout.addStretch(1)
+        rows = [self._row(record) for record in self._manager.records()]
+        self.show_groups(
+            [("", rows)],
+            "No extensions installed yet.\n\nInstall a local ONCA Plugin API v1 package "
+            "to add commands, panels, or browser actions.",
+        )
+        retint(self, self._theme_name)
 
-    def _card(self, record: PluginRecord) -> QFrame:
-        card = QFrame()
-        card.setObjectName("extension-card")
-        layout = QHBoxLayout(card)
-        layout.setContentsMargins(16, 14, 14, 14)
-        text = QVBoxLayout()
-        name = QLabel(f"{record.manifest.name}  {record.manifest.version}")
-        name.setObjectName("extension-name")
-        description = QLabel(record.manifest.description or record.manifest.plugin_id)
-        description.setWordWrap(True)
-        description.setObjectName("extension-description")
-        permissions = ", ".join(record.manifest.permissions) or "No required permissions"
-        details = QLabel(f"Permissions: {permissions}")
-        details.setWordWrap(True)
-        details.setObjectName("extension-permissions")
-        text.addWidget(name)
-        text.addWidget(description)
-        text.addWidget(details)
-        status = QLabel("Enabled" if record.enabled else "Disabled")
-        status.setObjectName("extension-status-on" if record.enabled else "extension-status-off")
-        text.addWidget(status)
+    def _row(self, record: PluginRecord) -> SettingRow:
+        manifest = record.manifest
+        permissions = ", ".join(manifest.permissions) or "none required"
+        lines = [manifest.description or manifest.plugin_id, f"Permissions: {permissions}"]
         if record.error:
-            error = QLabel(f"Error: {record.error}")
-            error.setObjectName("extension-error")
-            error.setWordWrap(True)
-            text.addWidget(error)
-        actions = QVBoxLayout()
-        toggle = QPushButton("Disable" if record.enabled else "Enable")
-        toggle.setObjectName("action-btn")
-        toggle.setAccessibleName(f"{'Disable' if record.enabled else 'Enable'} {record.manifest.name}")
-        toggle.clicked.connect(lambda _checked=False, pid=record.manifest.plugin_id: self._toggle(pid))
+            lines.append(f"Error: {record.error}")
+        row = SettingRow("extensions", manifest.name)
+        row.set_description("\n".join(lines), "danger" if record.error else "")
+        version = QLabel(manifest.version)
+        version.setObjectName("badge")
         remove = QPushButton("Remove")
         remove.setObjectName("danger-btn")
-        remove.setAccessibleName(f"Remove {record.manifest.name}")
-        remove.clicked.connect(lambda _checked=False, pid=record.manifest.plugin_id: self._remove(pid))
-        actions.addWidget(toggle)
-        actions.addWidget(remove)
-        actions.addStretch(1)
-        layout.addLayout(text, 1)
-        layout.addLayout(actions)
-        return card
+        remove.setAccessibleName(f"Remove {manifest.name}")
+        remove.clicked.connect(lambda: self._remove(manifest.plugin_id))
+        toggle = ToggleSwitch(f"Enable {manifest.name}", record.enabled)
+        toggle.toggled.connect(lambda _on: self._toggle(manifest.plugin_id))
+        for control in (version, remove, toggle):
+            row.add_control(control)
+        return row
 
     def _install(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select ONCA extension folder")
@@ -154,6 +95,7 @@ class AxiomPluginCenter(QWidget):
                 if missing:
                     message = "Grant required permissions?\n\n" + "\n".join(sorted(missing))
                     if QMessageBox.question(self, "Extension permissions", message) != QMessageBox.StandardButton.Yes:
+                        self.refresh()
                         return
                     self._manager.permissions.grant(plugin_id, missing)
                 self._manager.enable(plugin_id)

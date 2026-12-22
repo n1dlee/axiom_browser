@@ -1,10 +1,11 @@
 from typing import Optional, Callable
 
-from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QUrl
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QObject, Qt, pyqtSignal, QTimer, QUrl
+from PyQt6.QtGui import QContextMenuEvent
 from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QWidget
+
+from ui.controls import round_corners
 
 
 class _AxiomPage(QWebEnginePage):
@@ -35,7 +36,6 @@ class AxiomContentView(QWebEngineView):
     page_url_changed   = pyqtSignal(int, QUrl)  # tab_id, url
     page_load_finished = pyqtSignal(int, bool)  # tab_id, ok
     page_icon_changed  = pyqtSignal(int)         # tab_id
-    newtab_ready       = pyqtSignal(bool)
 
     # Emitted when the page requests a new tab (middle / Ctrl+click, _blank).
     # The main window must respond synchronously by calling accept_new_page().
@@ -51,8 +51,6 @@ class AxiomContentView(QWebEngineView):
         self._tab_id = tab_id
         self._profile = profile
         self._pending_new_page: Optional[QWebEnginePage] = None
-        self._newtab_pending = False
-        self._newtab_ready = False
         # A hidden QWebEngineView can finish rendering before Chromium has a
         # native surface to present into.  Re-activate that surface only after
         # the view becomes current in the stack.  A view-owned timer makes the
@@ -64,11 +62,10 @@ class AxiomContentView(QWebEngineView):
         self._setup_page(profile)
         self._connect_signals()
 
-    # ── Setup ─────────────────────────────────────────────────────────
-
     def _setup_page(self, profile: QWebEngineProfile) -> None:
         page = _AxiomPage(profile, self)
-        page.setBackgroundColor(QColor("#0C0C0E"))
+        # Pages without a background of their own expect white, as in other browsers.
+        page.setBackgroundColor(Qt.GlobalColor.white)
         page.set_factory(self._on_new_page_requested)
         self.setPage(page)
 
@@ -78,7 +75,11 @@ class AxiomContentView(QWebEngineView):
         self.loadFinished.connect(self._on_load_finished)
         self.iconChanged.connect(self._on_icon_changed)
 
-    # ── New-window plumbing ───────────────────────────────────────────
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        menu = self.createStandardContextMenu()
+        round_corners(menu)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(event.globalPos())
 
     def _on_new_page_requested(self) -> Optional[QWebEnginePage]:
         """
@@ -96,8 +97,6 @@ class AxiomContentView(QWebEngineView):
         """Called by main_window in response to new_window_needed."""
         self._pending_new_page = page
 
-    # ── Signal forwarders ─────────────────────────────────────────────
-
     def _on_title_changed(self, title: str) -> None:
         self.page_title_changed.emit(self._tab_id, title)
 
@@ -105,35 +104,13 @@ class AxiomContentView(QWebEngineView):
         self.page_url_changed.emit(self._tab_id, url)
 
     def _on_load_finished(self, ok: bool) -> None:
-        if self._newtab_pending:
-            self._newtab_pending = False
-            self._newtab_ready = ok
-            self.newtab_ready.emit(ok)
-            if ok and self.isVisible():
-                self.activate_for_display()
         self.page_load_finished.emit(self._tab_id, ok)
 
     def _on_icon_changed(self) -> None:
         self.page_icon_changed.emit(self._tab_id)
 
-    # ── Public API ────────────────────────────────────────────────────
-
     def navigate(self, url: str) -> None:
-        self._newtab_pending = False
-        self._newtab_ready = False
         self.load(QUrl(url))
-
-    def show_new_tab(self, html: str, base_url: QUrl, base_color: str) -> None:
-        """Load the dashboard against a theme-matched compositor background.
-
-        The main window may call this while the view is hidden.  Once loading
-        finishes the complete WebEngine view can be moved into a real tab,
-        avoiding a visible intermediate/skeleton page.
-        """
-        self.page().setBackgroundColor(QColor(base_color))
-        self._newtab_ready = False
-        self._newtab_pending = True
-        self.setHtml(html, base_url)
 
     def rebind_tab_id(self, tab_id: int) -> None:
         """Assign a prewarmed view to the tab that is about to display it."""
@@ -162,18 +139,6 @@ class AxiomContentView(QWebEngineView):
         page.setVisible(True)
         self.update()
 
-        if self._newtab_ready:
-            # Toggling a no-op compositing layer asks Chromium for a fresh
-            # frame without reloading the dashboard or changing its layout.
-            page.runJavaScript(
-                "(() => {"
-                "const root = document.documentElement;"
-                "if (!root) return;"
-                "root.style.transform = 'translateZ(0)';"
-                "requestAnimationFrame(() => root.style.removeProperty('transform'));"
-                "})();"
-            )
-
         self._surface_refresh_pass += 1
         if self._surface_refresh_pass < 2:
             self._surface_refresh_timer.start(48)
@@ -183,10 +148,6 @@ class AxiomContentView(QWebEngineView):
 
     def resume(self) -> None:
         self.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)
-
-    @property
-    def newtab_is_ready(self) -> bool:
-        return self._newtab_ready
 
     @property
     def tab_id(self) -> int:

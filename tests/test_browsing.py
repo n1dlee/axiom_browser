@@ -6,6 +6,7 @@ import threading
 from PyQt6.QtCore import Qt
 import pytest
 
+from core.adblock import AdBlockInterceptor
 from core.suggestions import OmniboxSuggestion
 from storage.downloads_manager import unique_download_name
 from storage.history_manager import HistoryManager
@@ -140,7 +141,7 @@ def test_late_title_belongs_to_the_visit_it_arrived_for() -> None:
 
 @pytest.fixture
 def omnibox(qtbot):
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
     bar.show()
     bar.activateWindow()
@@ -150,7 +151,7 @@ def omnibox(qtbot):
     bar.set_suggestions([
         OmniboxSuggestion("bookmark", "Example", "https://example.com", "example.com")
     ])
-    assert bar._completer.popup().isVisible()
+    assert bar._url_input.completer().popup().isVisible()
     events = []
     bar.navigate_requested.connect(events.append)
     bar.suggestion_activated.connect(lambda chosen: events.append(chosen.value))
@@ -159,7 +160,7 @@ def omnibox(qtbot):
 
 def test_choosing_a_suggestion_with_the_keyboard_opens_it_once(qtbot, omnibox) -> None:
     bar, events = omnibox
-    popup = bar._completer.popup()
+    popup = bar._url_input.completer().popup()
     qtbot.keyClick(popup, Qt.Key.Key_Down)
     qtbot.keyClick(popup, Qt.Key.Key_Return)
 
@@ -168,6 +169,6 @@ def test_choosing_a_suggestion_with_the_keyboard_opens_it_once(qtbot, omnibox) -
 
 def test_enter_without_a_highlighted_suggestion_uses_typed_text(qtbot, omnibox) -> None:
     bar, events = omnibox
-    qtbot.keyClick(bar._completer.popup(), Qt.Key.Key_Return)
+    qtbot.keyClick(bar._url_input.completer().popup(), Qt.Key.Key_Return)
 
     assert events == ["exa"]

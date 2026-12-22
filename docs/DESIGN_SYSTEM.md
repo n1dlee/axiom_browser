@@ -1,47 +1,51 @@
 # ONCA shell design system
 
-Status: normative UI specification. The current QSS should migrate to these
-semantic tokens incrementally; widget code must not introduce new raw colors.
+Status: normative UI specification. `ui/theme.py` holds every color token,
+`ui/stylesheet.py` turns them into one application-wide QSS sheet, and widgets
+that paint themselves read the same tokens. Widget code must not introduce raw
+colors.
 
 ## Visual direction
 
-ONCA uses a calm, content-first graphite shell. Deep oxblood communicates focus,
-selection, and the jaguar identity without tinting browsing content. Sparse curved
-contours are permitted only on browser chrome and native internal surfaces.
+ONCA Midnight is a calm, content-first shell in deep blue-graphite. A soft
+periwinkle accent marks focus, selection, and the jaguar identity without
+tinting web content. Decorative planes and glow appear only on the new tab page.
 
 The visual hierarchy is created with spacing, typography, and subtle surface
 contrast. Web content remains the brightest and most important area.
 
-## Semantic color tokens
+## Color tokens
 
-| Token | Default | Use |
+| Token | Midnight | Use |
 |---|---:|---|
-| `color.canvas` | `#0C0C0E` | Window background |
-| `color.surface` | `#121214` | Toolbars and panels |
-| `color.surface.raised` | `#19191C` | Menus, active tab, cards |
-| `color.surface.hover` | `#222226` | Pointer hover |
-| `color.border` | `#303035` | Structural dividers |
-| `color.border.subtle` | `#242428` | Low-emphasis separators |
-| `color.text.primary` | `#F4F1EE` | Primary content |
-| `color.text.secondary` | `#B8B3AF` | Labels and metadata |
-| `color.text.muted` | `#85807D` | Disabled and tertiary text |
-| `color.accent` | `#8F2029` | Focus and primary selection |
-| `color.accent.hover` | `#B53A43` | Accent hover |
-| `color.accent.subtle` | `#29171A` | Selected background |
-| `color.success` | `#43C59E` | Completed and protected |
-| `color.warning` | `#E6B45D` | Recoverable warning |
-| `color.danger` | `#F06B7A` | Destructive action and error |
+| `chrome` | `#11131c` | Title bar and tab strip |
+| `toolbar` | `#181b26` | Address bar row, bookmarks bar |
+| `bg` | `#141620` | Internal pages |
+| `sidebar` | `#151720` | Settings navigation |
+| `surface` | `#1b1d29` | Cards |
+| `surface_raised` | `#222534` | Menus, popups |
+| `surface_hover` | `#282b3b` | Pointer hover |
+| `input` | `#12151e` | Address and search fields |
+| `border`, `border_strong` | `#303342`, `#3b4053` | Dividers and outlines |
+| `text_primary` | `#e8eaf3` | Primary content |
+| `text_secondary` | `#b0b4c5` | Labels and icons |
+| `text_muted` | `#8a90a3` | Metadata and placeholders |
+| `accent`, `accent_dim` | theme color | Focus, selection and its background |
+| `on_accent` | `#12141f` | Text on the accent color |
+| `success`, `warning`, `danger` | `#8fd0b0`, `#e0c07a`, `#ee8a96` | Status |
 
-Themes may override semantic values but must preserve meaning and contrast. A
-secondary accent cannot replace the focus color in only part of the shell.
+Periwinkle is the default. Glacier, Mint, Silver, and the other dark themes share
+these surfaces and change the accent; Graphite Light replaces the whole scale.
+Every theme must keep 4.5:1 for text and 3:1 for the accent, which
+`tests/test_ui_shell.py` checks.
 
 ## Typography
 
-- UI family: `Segoe UI Variable`, then `Segoe UI`, then system sans-serif.
+- UI family: `Inter`, then `Segoe UI`, then system sans-serif.
 - Monospace: `Cascadia Code`, then `Consolas`, then system monospace.
 - Base shell text: 13 px / 18 px line height.
 - Compact metadata: 12 px / 16 px; never smaller in interactive controls.
-- Page title: 20 px / 28 px, semibold.
+- Page title: 29 px, semibold. New tab headline: 42–66 px, set by window width.
 - Section title: 15 px / 22 px, semibold.
 - Use sentence case. Avoid all caps except short technical badges.
 - Do not encode state with weight alone.
@@ -53,14 +57,13 @@ scale even when Qt platform metrics require a one-pixel optical adjustment.
 
 | Element | Size |
 |---|---:|
-| Tab strip | 40 px high |
-| Command bar row | 48 px high |
-| Workspace rail | 48 px wide |
+| Tab strip and title bar | 46 px high |
+| Address bar row | 50 px high |
+| Settings navigation | 284 px wide |
 | Standard icon button | 32 × 32 px |
-| Primary field | 36 px high |
-| Context panel | 320 px default width |
-| Corner radius, control | 8 px |
-| Corner radius, panel/card | 10 px |
+| Address field | 36 px high |
+| New tab search field | 67 px high |
+| Smallest window | 960 × 640 px |
 
 Click targets are at least 32 × 32 px in the desktop shell and never smaller than
 the visible glyph plus 8 px padding on every side.
@@ -68,10 +71,10 @@ the visible glyph plus 8 px padding on every side.
 ## Elevation and borders
 
 - Base shell surfaces are flat.
-- One-pixel borders separate the rail, toolbar, content, and side panel.
+- One-pixel borders separate the toolbar, bookmarks bar, content, and side panel.
 - Popovers use one border and a restrained shadow; nested shadows are forbidden.
-- Selected tabs use a raised surface and a 2 px accent indicator. Do not combine
-  this with a glow, heavy border, and bold text simultaneously.
+- The selected tab uses a raised surface. A selected settings section uses the
+  dim accent background and a 3 × 23 px accent bar.
 
 ## Iconography
 
@@ -116,8 +119,8 @@ immediately. Responsiveness is more important than transition fidelity.
 
 ## Native and web surfaces
 
-Special ONCA pages and the HTML new-tab page share exported token values, spacing,
-and component naming with QSS. They do not duplicate independent color systems.
+Internal ONCA pages, including the new tab, are native widgets built from the
+shared controls in `ui/controls.py` and rows in `ui/rows.py`.
 Native controls own window-level navigation and permissions; web surfaces own page
 content. Extension surfaces inherit host tokens and may not override global QSS.
 

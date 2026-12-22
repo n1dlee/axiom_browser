@@ -1,14 +1,13 @@
-"""Resizable host for native and plugin-contributed context panels."""
+"""Resizable host for plugin-contributed side panels."""
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import pyqtSignal, QSize, Qt
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from ui.icons import shell_icon
-from ui.theme import TEXT_SECONDARY, theme_tokens
+from ui.controls import IconButton, retint
 
 
 @dataclass(frozen=True)
@@ -39,14 +38,9 @@ class AxiomPanelHost(QFrame):
         header_layout.setContentsMargins(14, 0, 8, 0)
         self._title = QLabel()
         self._title.setObjectName("panel-title")
-        self._close_btn = QPushButton()
-        self._close_btn.setObjectName("panel-close-btn")
-        self._close_btn.setFixedSize(32, 32)
-        self._close_btn.setIcon(shell_icon("stop", TEXT_SECONDARY))
-        self._close_btn.setIconSize(QSize(18, 18))
-        self._close_btn.setAccessibleName("Close side panel")
-        self._close_btn.setToolTip("Close side panel  (Escape)")
-        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_btn = IconButton(
+            "stop", "Close side panel", "Escape", object_name="panel-close-btn"
+        )
         header_layout.addWidget(self._title, 1)
         header_layout.addWidget(self._close_btn)
         self._stack = QStackedWidget()
@@ -103,5 +97,4 @@ class AxiomPanelHost(QFrame):
         self.panel_changed.emit(None)
 
     def apply_theme(self, theme_name: str) -> None:
-        tokens = theme_tokens(theme_name)
-        self._close_btn.setIcon(shell_icon("stop", tokens["text_secondary"]))
+        retint(self, theme_name)

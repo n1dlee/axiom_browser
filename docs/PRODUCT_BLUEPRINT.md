@@ -21,26 +21,20 @@ The product should feel:
 
 ```text
 Application window
-├── Workspace rail
-│   ├── Home / new tab
-│   ├── Bookmarks
-│   ├── History
-│   ├── Downloads
-│   ├── Extensions
-│   └── Settings
 ├── Browser shell
-│   ├── Tab strip
-│   ├── Navigation and command bar
+│   ├── Tab strip with window buttons
+│   ├── Address bar and toolbar actions
 │   ├── Optional bookmarks bar
-│   └── Web content
+│   └── Web content or an internal page
 └── Context panel (optional)
     ├── Native browser panel
     └── Extension-contributed panel
 ```
 
-The rail switches product surfaces. It must not navigate the active web page.
-The context panel complements the active page and can be closed without losing
-the tab. Special ONCA pages still use stable `axiom://` addresses internally.
+Bookmarks, history, downloads, extensions, and settings open as tabs and are
+reached from the new tab, the toolbar, and the menu. The context panel complements
+the active page and can be closed without losing the tab. Internal pages show
+`onca://` addresses; the stable `axiom://` form keeps working.
 
 ## Browser-shell contract
 
@@ -70,9 +64,8 @@ The result list must support arrow navigation, Enter to commit, Escape to restor
 the current URL, and visible keyboard hints. Unsupported or active URL schemes are
 never rendered as clickable bookmark or new-tab links.
 
-### Workspace rail and context panel
+### Context panel
 
-- Rail width: 48 px compact, 56 px comfortable.
 - Every icon has an accessible name and tooltip; no feature relies on a Unicode
   symbol whose appearance changes with the system font.
 - Selecting a panel a second time closes it.
@@ -83,9 +76,9 @@ never rendered as clickable bookmark or new-tab links.
 
 ### New tab
 
-The default new tab contains a primary search/command entry, a compact grid of
-user shortcuts, and an optional recent-work section. Widgets are individually
-hideable. Extension widgets use the same card and focus contracts as native ones.
+The new tab contains a search field, links to the internal pages, and an optional
+list of recently visited pages. Accent and background can be changed in place.
+Extension widgets use the same card and focus contracts as native ones.
 
 ## Plugin Platform v1
 

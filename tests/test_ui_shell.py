@@ -1,5 +1,6 @@
 from PyQt6.QtGui import QColor
 from PyQt6.QtCore import Qt
+import pytest
 from pytestqt.qtbot import QtBot
 
 from core.adblock import AdBlockInterceptor
@@ -13,22 +14,16 @@ from syncing.controller import SyncController
 from syncing.models import GoogleAccount, SyncStatus
 from system.settings_manager import SettingsManager
 from ui.address_bar import AxiomAddressBar
+from ui.controls import retint
 from ui.find_bar import AxiomFindBar
 from ui.icons import available_icons, shell_icon
 from ui.command_palette import AxiomCommandPalette, TabPaletteEntry
 from ui.panel_host import AxiomPanelHost, PanelContribution
 from ui.profile_menu import AxiomMoreMenu, AxiomProfileMenu, google_account_icon
-from ui.sidebar import AxiomSidebar
+from ui.stylesheet import build_global_qss
 from ui.sync_section import AxiomSyncSection
 from ui.tab_bar import AxiomTabBar
-from ui.theme import (
-    COLOR_CANVAS,
-    _DEFAULT_CHROME_THEME,
-    COLOR_TEXT_PRIMARY,
-    COLOR_TEXT_SECONDARY,
-    build_global_qss,
-    theme_tokens,
-)
+from ui.theme import CHROME_THEMES, theme_tokens
 
 
 def _relative_luminance(value: str) -> float:
@@ -49,21 +44,18 @@ def _contrast(foreground: str, background: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def test_shell_text_tokens_meet_normal_text_contrast() -> None:
-    assert _contrast(COLOR_TEXT_PRIMARY, COLOR_CANVAS) >= 4.5
-    assert _contrast(COLOR_TEXT_SECONDARY, COLOR_CANVAS) >= 4.5
+@pytest.mark.parametrize("name", CHROME_THEMES)
+def test_every_theme_keeps_text_readable(name) -> None:
+    tokens = theme_tokens(name)
+    for background in ("bg", "chrome", "toolbar", "surface"):
+        assert _contrast(tokens["text_primary"], tokens[background]) >= 4.5
+        assert _contrast(tokens["text_secondary"], tokens[background]) >= 4.5
+        assert _contrast(tokens["accent"], tokens[background]) >= 3.0
+    assert _contrast(tokens["on_accent"], tokens["accent"]) >= 4.5
 
 
-def test_onca_oxblood_is_the_default_neutral_shell_palette() -> None:
-    tokens = theme_tokens()
-    accent = QColor(tokens["accent"])
-    surface = QColor(tokens["surface_1"])
-
-    assert _DEFAULT_CHROME_THEME == "ONCA Oxblood"
-    assert accent.red() > accent.green() * 2
-    assert abs(surface.red() - surface.green()) <= 3
-    assert abs(surface.green() - surface.blue()) <= 3
-    assert _contrast(tokens["text_primary"], tokens["bg"]) >= 4.5
+def test_unknown_theme_falls_back_to_the_default_palette() -> None:
+    assert theme_tokens("ONCA Oxblood") == theme_tokens() == theme_tokens("Periwinkle")
 
 
 def test_graphite_light_is_a_complete_high_contrast_shell_palette() -> None:
@@ -72,7 +64,7 @@ def test_graphite_light_is_a_complete_high_contrast_shell_palette() -> None:
     assert _contrast(tokens["text_primary"], tokens["bg"]) >= 4.5
     qss = build_global_qss("Graphite Light")
     assert tokens["bg"] in qss
-    assert tokens["surface_1"] in qss
+    assert tokens["surface"] in qss
 
 
 def test_vector_icon_registry_renders_every_icon(qtbot: QtBot) -> None:
@@ -82,7 +74,7 @@ def test_vector_icon_registry_renders_every_icon(qtbot: QtBot) -> None:
 
 
 def test_omnibox_escape_restores_committed_url(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
     bar.show()
     bar.update_url("https://example.com")
@@ -96,7 +88,7 @@ def test_omnibox_escape_restores_committed_url(qtbot: QtBot) -> None:
 
 
 def test_loading_state_updates_reload_button_semantics(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
 
     bar.set_loading(True)
@@ -108,7 +100,7 @@ def test_loading_state_updates_reload_button_semantics(qtbot: QtBot) -> None:
 
 
 def test_omnibox_exposes_bookmark_and_extension_actions(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
     assert bar._bookmark_btn.accessibleName() == "Save this page"
     assert bar._extensions_btn.accessibleName() == "Extensions"
@@ -119,12 +111,12 @@ def test_omnibox_exposes_bookmark_and_extension_actions(qtbot: QtBot) -> None:
 
 
 def test_toolbar_exposes_profile_and_overflow_actions(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
 
-    assert bar._profile_btn.accessibleName() == "Google account"
-    assert not bar._profile_btn.icon().isNull()
-    assert bar._more_btn.accessibleName() == "Customize and control ONCA"
+    assert bar._more_btn.accessibleName() == "Menu"
+    assert bar._shield_btn.accessibleName().startswith("Privacy shield")
+    assert bar._downloads_btn.accessibleName() == "Downloads"
 
     destinations: list[str] = []
     settings_requests: list[bool] = []
@@ -155,7 +147,7 @@ def test_profile_and_more_menus_are_themed_and_emit_browser_commands(qtbot: QtBo
 
     assert password_destinations == ["https://passwords.google.com/"]
     assert new_tabs == [True]
-    assert not profile._settings_action.icon().isNull()
+    assert not profile._sync_settings_action.icon().isNull()
     assert not more._history_action.icon().isNull()
 
 
@@ -198,19 +190,20 @@ def test_sync_settings_renders_success_and_error_states(qtbot: QtBot, tmp_path) 
     qtbot.addWidget(section)
 
     controller._set_status("success", "Sync complete", 123.0)
-    section.apply_theme("Graphite Light")
+    retint(section, "Graphite Light")
     assert section._status.text() == "Sync complete"
-    assert "Last successful sync" in section._last_sync.text()
+    assert "Last successful sync" in section._status_row.description()
 
     controller._set_status("error", "Network unavailable")
-    assert section._status.text() == "Network unavailable"
+    assert section._status.text() == "Failed"
+    assert section._status_row.description() == "Network unavailable"
 
     controller.shutdown()
     history.close()
 
 
 def test_omnibox_populates_and_activates_ranked_suggestion(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
     suggestion = OmniboxSuggestion(
         "tab", "Python docs", "https://docs.python.org", "docs.python.org", 12
@@ -220,15 +213,15 @@ def test_omnibox_populates_and_activates_ranked_suggestion(qtbot: QtBot) -> None
 
     bar.set_suggestions([suggestion])
     label = suggestion.display_text
-    bar._on_suggestion_activated(label)
+    bar._url_input._activate(label)
 
-    assert bar._completion_model.stringList() == [label]
+    assert bar._url_input.suggestion_labels() == [label]
     assert bar._url_input.text() == "https://docs.python.org"
     assert activated == [suggestion]
 
 
 def test_zoom_indicator_only_appears_away_from_default(qtbot: QtBot) -> None:
-    bar = AxiomAddressBar()
+    bar = AxiomAddressBar(AdBlockInterceptor())
     qtbot.addWidget(bar)
 
     bar.set_zoom_factor(1.25)
@@ -260,46 +253,6 @@ def test_find_bar_supports_keyboard_direction_and_match_status(qtbot: QtBot) -> 
     assert find_bar._count.accessibleName() == "Match 2 of 5"
 
 
-def test_workspace_rail_uses_labeled_icon_buttons(qtbot: QtBot) -> None:
-    rail = AxiomSidebar(AdBlockInterceptor())
-    qtbot.addWidget(rail)
-
-    buttons = (rail._bookmarks_btn, rail._history_btn, rail._downloads_btn, rail._settings_btn)
-    assert [button.text() for button in buttons] == [
-        "Bookmarks bar", "History", "Downloads", "Settings"
-    ]
-    assert all(button.accessibleName() for button in buttons)
-    assert all(not button.icon().isNull() for button in buttons)
-
-    rail.set_active_section("history")
-    assert rail._history_btn.property("active") == "true"
-    assert rail._settings_btn.property("active") == "false"
-
-    rail.apply_theme("Graphite Light")
-    assert not rail._history_btn.icon().isNull()
-
-
-def test_workspace_rail_collapses_to_accessible_icon_strip(qtbot: QtBot) -> None:
-    rail = AxiomSidebar(AdBlockInterceptor())
-    qtbot.addWidget(rail)
-    states: list[bool] = []
-    rail.collapsed_changed.connect(states.append)
-
-    rail.set_collapsed(True)
-
-    assert rail.is_collapsed() is True
-    assert rail.width() == 56
-    assert rail._history_btn.text() == ""
-    assert rail._history_btn.property("compact") == "true"
-    assert rail._history_btn.accessibleName() == "History"
-    assert rail._collapse_btn.accessibleName() == "Expand sidebar"
-    assert states == [True]
-
-    rail.toggle_collapsed()
-    assert rail.width() == 184
-    assert rail._history_btn.text() == "History"
-
-
 def test_tab_strip_keeps_full_title_as_tooltip(qtbot: QtBot) -> None:
     tabs = AxiomTabBar()
     qtbot.addWidget(tabs)
@@ -327,7 +280,7 @@ def test_new_tab_button_follows_last_open_tab(qtbot: QtBot) -> None:
     gap = tabs._new_btn.x() - last_right
 
     assert 4 <= gap <= 12
-    assert tabs._new_btn.x() < tabs.width() // 2
+    assert tabs._new_btn.geometry().right() < tabs.width()
 
 
 def test_command_palette_filters_commands_and_tabs(qtbot: QtBot) -> None:
@@ -351,7 +304,7 @@ def test_command_palette_filters_commands_and_tabs(qtbot: QtBot) -> None:
 def test_panel_host_register_show_toggle_and_remove(qtbot: QtBot) -> None:
     host = AxiomPanelHost()
     qtbot.addWidget(host)
-    panel = AxiomAddressBar()
+    panel = AxiomAddressBar(AdBlockInterceptor())
     host.register_panel(PanelContribution("demo", "Demo", panel, "plugin.demo"))
 
     assert host.show_panel("demo") is True

@@ -1,6 +1,6 @@
 """Native, instant New Tab surface.
 
-The dashboard deliberately does not use QWebEngineView.  A burst of hidden
+The page deliberately does not use QWebEngineView.  A burst of hidden
 WebEngine views can finish their DOM while Chromium has no native frame sink,
 leaving an indefinitely blank surface when the tab is revisited.  This widget
 keeps New Tab lightweight and deterministic; a real WebEngine view is created
@@ -9,442 +9,311 @@ only when the user navigates.
 
 from __future__ import annotations
 
-import base64
-import binascii
-from datetime import datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QColor,
-    QKeyEvent,
-    QLinearGradient,
-    QMouseEvent,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-    QRadialGradient,
-    QResizeEvent,
-)
+from PyQt6.QtCore import QEvent, QRect, QRectF, QSize, QSizeF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap, QResizeEvent
 from PyQt6.QtWidgets import (
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QScrollArea,
-    QSizePolicy,
-    QVBoxLayout,
-    QWidget,
+    QBoxLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from storage.bookmarks_manager import Bookmark
-from ui.newtab_page import PRESET_THEMES
+from ui.brand_surface import paint_launchpad
+from ui.controls import ClickableFrame, IconLabel, TextIconButton, repolish, retint
+from ui.newtab_panels import CustomizePanel, RecentPage, RecentPanel
+from ui.omnibox import OmniboxInput
+from ui.theme import _DEFAULT_CHROME_THEME, theme_tokens
+
+_CONTENT_WIDTH = 1090
+_HERO_WIDTH = 950
+_SIDE_MARGIN = 40
+_NARROW = 860
+_IMAGE_SHADE = QColor(11, 13, 20, 168)
+_QUICK_LINKS = (
+    ("bookmark", "Bookmarks", "axiom://bookmarks"),
+    ("history", "History", "axiom://history"),
+    ("download", "Downloads", "axiom://downloads"),
+    ("extensions", "Extensions", "axiom://extensions"),
+    ("settings", "Settings", "axiom://settings"),
+)
 
 
-_DEFAULT_PRESET = "Quiet Graphite"
-_MAX_QUICK_ACCESS = 10
+class _QuickLink(ClickableFrame):
+    _TILE = QSize(69, 65)
 
-
-def _favicon_pixmap(value: str) -> QPixmap:
-    pixmap = QPixmap()
-    if not value:
-        return pixmap
-    try:
-        payload = base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError):
-        return pixmap
-    pixmap.loadFromData(payload)
-    return pixmap
-
-
-class _ElidedLabel(QLabel):
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._full_text = text
-        self.setToolTip(text)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        available = max(1, event.size().width())
-        self.setText(
-            self.fontMetrics().elidedText(
-                self._full_text, Qt.TextElideMode.ElideRight, available
-            )
-        )
-
-
-class _QuickAccessCard(QFrame):
-    activated = pyqtSignal(str)
-
-    def __init__(self, bookmark: Bookmark, accent: str, parent=None) -> None:
-        super().__init__(parent)
-        self._url = bookmark.url
-        title = (bookmark.title or bookmark.url).strip() or "Untitled"
-        self.setObjectName("quick-access-card")
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName(title)
-        self.setToolTip(f"{title}\n{bookmark.url}")
-        self.setMinimumHeight(116)
-
+    def __init__(self, icon: str, label: str) -> None:
+        super().__init__(label)
+        self.setObjectName("quick-link")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 15, 14, 14)
-        layout.setSpacing(8)
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        mark = QLabel()
-        mark.setObjectName("quick-access-mark")
-        mark.setFixedSize(34, 34)
-        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pixmap = _favicon_pixmap(bookmark.favicon_b64)
-        if pixmap.isNull():
-            mark.setText(title[:1].upper())
-            mark.setStyleSheet(
-                "QLabel {"
-                f"color: {accent}; background: {QColor(accent).lighter(120).name()};"
-                f"border: 1px solid {accent}; border-radius: 9px;"
-                "font-size: 14px; font-weight: 700;"
-                "}"
-            )
-        else:
-            mark.setPixmap(
-                pixmap.scaled(
-                    34,
-                    34,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-        arrow = QLabel("↗")
-        arrow.setObjectName("quick-access-arrow")
-        arrow.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
-        top.addWidget(mark)
-        top.addStretch(1)
-        top.addWidget(arrow)
-        layout.addLayout(top)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        tile = QLabel()
+        tile.setObjectName("quick-tile")
+        tile.setFixedSize(self._TILE)
+        inner = QHBoxLayout(tile)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addWidget(IconLabel(icon, 28, "accent"), 0, Qt.AlignmentFlag.AlignCenter)
+        name = QLabel(label)
+        name.setObjectName("quick-name")
         layout.addStretch(1)
-        name = _ElidedLabel(title)
-        name.setObjectName("quick-access-name")
-        layout.addWidget(name)
+        layout.addWidget(tile, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(name, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
-            event.position().toPoint()
+    def event(self, event: QEvent) -> bool:
+        if event.type() in (
+            QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.FocusIn, QEvent.Type.FocusOut,
         ):
-            self.activated.emit(self._url)
-        super().mouseReleaseEvent(event)
+            focused = event.type() == QEvent.Type.FocusIn or (
+                event.type() == QEvent.Type.Leave and self.hasFocus()
+            )
+            hot = focused or event.type() == QEvent.Type.Enter
+            self.setProperty("hot", "true" if hot else "false")
+            for widget in (self, *self.findChildren(QLabel)):
+                repolish(widget)
+        return super().event(event)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.activated.emit(self._url)
-            event.accept()
-            return
-        super().keyPressEvent(event)
 
-
-class _NewTabCanvas(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._preset = _DEFAULT_PRESET
-        self._background = QPixmap()
+class _Backdrop(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self._theme_name = _DEFAULT_CHROME_THEME
+        self._image = QPixmap()
+        self._image_path = ""
+        self._scaled = QPixmap()
+        self._scaled_for = QSize()
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
-    def set_appearance(self, preset: str, background_path: str) -> None:
-        self._preset = preset if preset in PRESET_THEMES else _DEFAULT_PRESET
-        self._background = QPixmap()
-        if background_path:
-            try:
-                path = Path(background_path)
-                if path.is_file():
-                    self._background.load(str(path))
-            except OSError:
-                pass
+    def set_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self._scaled_for = QSize()
         self.update()
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bounds = self.rect()
-        width = max(1, bounds.width())
-        height = max(1, bounds.height())
+    def set_image(self, path: str) -> None:
+        if path == self._image_path:
+            return
+        self._image_path = path
+        self._image = QPixmap(path) if path and Path(path).is_file() else QPixmap()
+        self._scaled_for = QSize()
+        self.update()
 
-        if not self._background.isNull():
-            scaled = self._background.scaled(
-                bounds.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        bounds = self.rect()
+        ratio = self.devicePixelRatioF()
+        target = (QSizeF(bounds.size()) * ratio).toSize()
+        # Hover effects repaint often, so the finished picture is kept.
+        stale = self._scaled_for != target
+        self._scaled_for = target
+        if self._image.isNull():
+            if stale:
+                self._scaled = QPixmap(target)
+                canvas = QPainter(self._scaled)
+                paint_launchpad(canvas, QRectF(self._scaled.rect()), self._theme_name)
+                canvas.end()
+            painter.drawPixmap(bounds, self._scaled)
+            return
+        if stale:
+            self._scaled = self._image.scaled(
+                target, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation,
             )
-            source = QRect(
-                max(0, (scaled.width() - width) // 2),
-                max(0, (scaled.height() - height) // 2),
-                width,
-                height,
-            )
-            painter.drawPixmap(bounds, scaled, source)
-            painter.fillRect(bounds, QColor(7, 9, 14, 138))
-        else:
-            palette = {
-                "Quiet Graphite": ("#0c0c0e", "#171719", "#101012", "#331317"),
-                "Midnight": ("#0c111a", "#111a29", "#0b1018", "#17345b"),
-                "Warm Stone": ("#171513", "#24201d", "#151311", "#493b35"),
-                "Soft Light": ("#f7f8fb", "#eef1f7", "#f8f9fb", "#dfe7ff"),
-            }[self._preset]
-            linear = QLinearGradient(0, 0, width, height)
-            linear.setColorAt(0.0, QColor(palette[0]))
-            linear.setColorAt(0.54, QColor(palette[1]))
-            linear.setColorAt(1.0, QColor(palette[2]))
-            painter.fillRect(bounds, linear)
-            radial = QRadialGradient(
-                QPointF(width * 0.84, -height * 0.10), max(width, height) * 0.58
-            )
-            radial.setColorAt(0.0, QColor(palette[3]))
-            transparent = QColor(palette[3])
-            transparent.setAlpha(0)
-            radial.setColorAt(1.0, transparent)
-            painter.fillRect(bounds, radial)
-
-        accent = QColor(PRESET_THEMES[self._preset]["accent"])
-        accent.setAlpha(34 if self._preset != "Soft Light" else 24)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(accent, 1.0))
-
-        upper = QPainterPath(QPointF(width * 0.67, -12))
-        upper.cubicTo(
-            QPointF(width * 0.76, height * 0.03),
-            QPointF(width * 0.91, height * 0.01),
-            QPointF(width + 20, height * 0.10),
+        source = QRect(
+            (self._scaled.width() - target.width()) // 2,
+            (self._scaled.height() - target.height()) // 2,
+            target.width(), target.height(),
         )
-        painter.drawPath(upper)
-        right = QPainterPath(QPointF(width + 12, height * 0.43))
-        right.cubicTo(
-            QPointF(width * 0.86, height * 0.34),
-            QPointF(width * 0.64, height * 0.20),
-            QPointF(width * 0.70, -12),
-        )
-        painter.drawPath(right)
-        lower = QPainterPath(QPointF(-10, height * 0.73))
-        lower.cubicTo(
-            QPointF(width * 0.13, height * 0.81),
-            QPointF(width * 0.24, height * 0.88),
-            QPointF(width * 0.40, height + 10),
-        )
-        painter.drawPath(lower)
+        painter.drawPixmap(bounds, self._scaled, source)
+        shade = QColor(_IMAGE_SHADE)
+        if theme_tokens(self._theme_name)["mode"] == "light":
+            shade = QColor(244, 245, 250, 190)
+        painter.fillRect(bounds, shade)
 
 
 class AxiomNewTabPage(QScrollArea):
-    """Fast native dashboard used until a tab navigates to web content."""
+    """Launch page used until a tab navigates to web content."""
 
     navigate_requested = pyqtSignal(str)
+    suggestions_requested = pyqtSignal(str)
+    suggestion_activated = pyqtSignal(object)
+    theme_chosen = pyqtSignal(str)
+    recent_toggled = pyqtSignal(bool)
+    appearance_requested = pyqtSignal()
 
-    def __init__(
-        self,
-        bookmarks: list[Bookmark],
-        background_path: str = "",
-        preset: str = _DEFAULT_PRESET,
-        parent=None,
-    ) -> None:
+    def __init__(self, theme_name: str = _DEFAULT_CHROME_THEME, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("newtab-page")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._theme_name = theme_name
+        self._show_recent = True
+        self._has_recent = False
+        self._backdrop = _Backdrop()
+        self._build()
+        self.setWidget(self._backdrop)
+        self.apply_theme(theme_name)
 
-        self._preset = preset if preset in PRESET_THEMES else _DEFAULT_PRESET
-        self._background_path = background_path
-        self._columns = 0
-        self._cards: list[_QuickAccessCard] = []
-
-        self._canvas = _NewTabCanvas()
-        self._canvas.setObjectName("newtab-canvas")
-        self._canvas.setMinimumHeight(650)
-        outer = QHBoxLayout(self._canvas)
-        outer.setContentsMargins(32, 0, 32, 0)
-        outer.addStretch(1)
-        self._shell = QWidget()
-        self._shell.setObjectName("newtab-shell")
-        self._shell.setMaximumWidth(960)
-        self._shell.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        outer.addWidget(self._shell)
-        outer.addStretch(1)
-
-        shell_layout = QVBoxLayout(self._shell)
-        shell_layout.setContentsMargins(0, 56, 0, 28)
-        shell_layout.setSpacing(0)
-
-        eyebrow_row = QHBoxLayout()
-        eyebrow_row.setSpacing(10)
-        accent_line = QFrame()
-        accent_line.setObjectName("newtab-accent-line")
-        accent_line.setFixedSize(20, 2)
-        eyebrow_row.addWidget(accent_line)
-        eyebrow = QLabel("ONCA WORKSPACE")
-        eyebrow.setObjectName("newtab-eyebrow")
-        eyebrow_row.addWidget(eyebrow)
-        eyebrow_row.addStretch(1)
-        shell_layout.addLayout(eyebrow_row)
-
-        self._greeting = QLabel()
-        self._greeting.setObjectName("newtab-greeting")
-        shell_layout.addSpacing(16)
-        shell_layout.addWidget(self._greeting)
-        intro = QLabel("Where would you like to go next? Start typing in the address bar.")
-        intro.setObjectName("newtab-intro")
-        shell_layout.addSpacing(8)
-        shell_layout.addWidget(intro)
-
-        meta = QHBoxLayout()
-        meta.setSpacing(14)
-        self._clock = QLabel()
-        self._clock.setObjectName("newtab-clock")
-        self._date = QLabel()
-        self._date.setObjectName("newtab-date")
-        meta.addWidget(self._clock)
-        meta.addWidget(self._date)
-        meta.addStretch(1)
-        shell_layout.addSpacing(24)
-        shell_layout.addLayout(meta)
-
-        shell_layout.addSpacing(62)
-        section = QHBoxLayout()
-        title = QLabel("Quick access")
-        title.setObjectName("newtab-section-title")
-        saved = QLabel("your saved places")
-        saved.setObjectName("newtab-saved")
-        section.addWidget(title)
-        section.addStretch(1)
-        section.addWidget(saved)
-        shell_layout.addLayout(section)
-        shell_layout.addSpacing(14)
-
-        self._grid = QGridLayout()
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(10)
-        self._grid.setVerticalSpacing(10)
-        shell_layout.addLayout(self._grid)
-        shell_layout.addStretch(1)
-
-        footer = QHBoxLayout()
+    def _build(self) -> None:
+        outer = QVBoxLayout(self._backdrop)
+        outer.setContentsMargins(_SIDE_MARGIN, 34, _SIDE_MARGIN, 72)
+        outer.setSpacing(0)
         brand = QLabel("ONCA")
-        brand.setObjectName("newtab-footer")
-        shortcuts = QLabel(
-            "Ctrl + L   Address        Ctrl + K   Commands        Ctrl + T   New tab"
+        brand.setObjectName("home-brand")
+        brand_font = QFont(brand.font())
+        brand_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 7)
+        brand.setFont(brand_font)
+        brand.setContentsMargins(7, 0, 0, 0)
+        self._title = QLabel("Where to?")
+        self._title.setObjectName("home-title")
+        title_font = QFont(self._title.font())
+        title_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -2.4)
+        self._title.setFont(title_font)
+        self._brand_gap = QWidget()
+        self._title_gap = QWidget()
+        self._hero_gap = QWidget()
+
+        outer.addStretch(5)
+        outer.addWidget(brand, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addWidget(self._brand_gap)
+        outer.addWidget(self._title, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addWidget(self._title_gap)
+        outer.addWidget(self._build_hero(), 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addWidget(self._hero_gap)
+        outer.addWidget(self._build_bottom(), 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addStretch(4)
+
+        self._customize_btn = TextIconButton("sliders", "Customize")
+        self._customize_btn.setParent(self._backdrop)
+        self._customize_panel = CustomizePanel(self._backdrop)
+        self._customize_btn.clicked.connect(self._toggle_customize)
+        self._customize_panel.theme_chosen.connect(self.theme_chosen)
+        self._customize_panel.recent_toggled.connect(self.recent_toggled)
+        self._customize_panel.background_requested.connect(self.appearance_requested)
+
+    def _build_hero(self) -> QFrame:
+        self._hero = QFrame()
+        self._hero.setObjectName("hero")
+        self._hero.setFixedHeight(67)
+        row = QHBoxLayout(self._hero)
+        row.setContentsMargins(26, 0, 24, 0)
+        row.setSpacing(17)
+        self.search = OmniboxInput()
+        self.search.setObjectName("hero-input")
+        self.search.setPlaceholderText("Search the web or enter a URL")
+        self.search.setFixedHeight(48)
+        self.search.installEventFilter(self)
+        row.addWidget(IconLabel("search", 25, "accent"))
+        row.addWidget(self.search, 1)
+        keys = QHBoxLayout()
+        keys.setSpacing(4)
+        for key in ("Ctrl", "K"):
+            hint = QLabel(key)
+            hint.setObjectName("key-hint")
+            keys.addWidget(hint, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addLayout(keys)
+        self.search.navigate_requested.connect(self.navigate_requested)
+        self.search.suggestions_requested.connect(self.suggestions_requested)
+        self.search.suggestion_activated.connect(self.suggestion_activated)
+        self.search.escape_pressed.connect(self.search.clear)
+        return self._hero
+
+    def _build_bottom(self) -> QWidget:
+        self._bottom = QWidget()
+        self._bottom_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self._bottom)
+        self._bottom_layout.setContentsMargins(0, 0, 0, 0)
+        self._bottom_layout.setSpacing(38)
+        quick = QWidget()
+        links = QHBoxLayout(quick)
+        links.setContentsMargins(0, 0, 0, 0)
+        links.setSpacing(14)
+        for icon, label, url in _QUICK_LINKS:
+            link = _QuickLink(icon, label)
+            link.activated.connect(lambda target=url: self.navigate_requested.emit(target))
+            links.addWidget(link, 1)
+        self._divider = QFrame()
+        self._divider.setObjectName("quick-divider")
+        self._divider.setFixedWidth(1)
+        self._divider.setMinimumHeight(200)
+        self._recent = RecentPanel()
+        self._recent.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self._recent.page_requested.connect(self.navigate_requested)
+        self._recent.history_requested.connect(
+            lambda: self.navigate_requested.emit("axiom://history")
         )
-        shortcuts.setObjectName("newtab-footer")
-        footer.addWidget(brand)
-        footer.addStretch(1)
-        footer.addWidget(shortcuts)
-        shell_layout.addSpacing(36)
-        shell_layout.addLayout(footer)
-
-        self.setWidget(self._canvas)
-        self._clock_timer = QTimer(self)
-        self._clock_timer.setInterval(30_000)
-        self._clock_timer.timeout.connect(self._update_clock)
-        self._clock_timer.start()
-        self._update_clock()
-        self.refresh(bookmarks, background_path, self._preset)
-
-    def _update_clock(self) -> None:
-        now = datetime.now()
-        if now.hour < 12:
-            greeting = "Good morning."
-        elif now.hour < 18:
-            greeting = "Good afternoon."
-        else:
-            greeting = "Good evening."
-        self._greeting.setText(greeting)
-        self._clock.setText(now.strftime("%I:%M %p").lstrip("0"))
-        self._date.setText(now.strftime("%A, %B %d").replace(" 0", " "))
+        self._recent.hide_requested.connect(lambda: self.recent_toggled.emit(False))
+        self._bottom_layout.addWidget(quick, 13)
+        self._bottom_layout.addWidget(self._divider)
+        self._bottom_layout.addWidget(self._recent, 11)
+        return self._bottom
 
     def refresh(
-        self,
-        bookmarks: list[Bookmark],
-        background_path: str | None = None,
-        preset: str | None = None,
+        self, recent: list[RecentPage], background_path: str = "", show_recent: bool = True,
     ) -> None:
-        if background_path is not None:
-            self._background_path = background_path
-        if preset in PRESET_THEMES:
-            self._preset = preset
-        self._canvas.set_appearance(self._preset, self._background_path)
+        self._show_recent = show_recent
+        self._has_recent = bool(recent) and show_recent
+        self._backdrop.set_image(background_path)
+        self._recent.set_pages(recent if show_recent else [], self._theme_name)
+        self._customize_panel.show_state(self._theme_name, show_recent)
+        self._arrange()
 
-        while self._grid.count():
-            item = self._grid.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._cards = []
-        accent = PRESET_THEMES[self._preset]["accent"]
-        for bookmark in bookmarks[:_MAX_QUICK_ACCESS]:
-            card = _QuickAccessCard(bookmark, accent, self._shell)
-            card.activated.connect(self.navigate_requested)
-            self._cards.append(card)
-        if not self._cards:
-            empty = QLabel("Save a page with Ctrl + D to see it here.")
-            empty.setObjectName("newtab-empty")
-            empty.setMinimumHeight(72)
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._cards.append(empty)  # type: ignore[arg-type]
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        self._backdrop.set_theme(theme_name)
+        retint(self, theme_name)
+        self._customize_panel.show_state(theme_name, self._show_recent)
 
-        self._apply_style()
-        self._columns = 0
-        self._reflow_cards()
+    def focus_search(self) -> None:
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
 
-    def _apply_style(self) -> None:
-        theme = PRESET_THEMES[self._preset]
-        light = theme.get("light") == "true"
-        text = "#172033" if light else "#f2f4f8"
-        muted = "rgba(23,32,51,158)" if light else "rgba(235,239,247,148)"
-        surface = "rgba(255,255,255,164)" if light else "rgba(255,255,255,14)"
-        surface_hover = "rgba(255,255,255,224)" if light else "rgba(255,255,255,25)"
-        border = "rgba(32,47,76,31)" if light else "rgba(255,255,255,23)"
-        accent = theme["accent"]
-        self.setStyleSheet(
-            f"""
-            QScrollArea#newtab-page, QWidget#newtab-canvas, QWidget#newtab-shell {{
-                border: none; background: transparent; color: {text};
-                font-family: "Segoe UI Variable Text", "Segoe UI";
-            }}
-            QFrame#newtab-accent-line {{ background: {accent}; border-radius: 1px; }}
-            QLabel#newtab-eyebrow {{ color: {muted}; font-size: 12px; font-weight: 650; letter-spacing: 2px; }}
-            QLabel#newtab-greeting {{ color: {text}; font-size: 64px; font-weight: 600; letter-spacing: -2px; }}
-            QLabel#newtab-intro {{ color: {muted}; font-size: 15px; }}
-            QLabel#newtab-clock {{ color: {text}; font-size: 22px; font-weight: 600; }}
-            QLabel#newtab-date, QLabel#newtab-saved {{ color: {muted}; font-size: 13px; }}
-            QLabel#newtab-section-title {{ color: {text}; font-size: 13px; font-weight: 650; }}
-            QLabel#newtab-footer {{ color: {muted}; font-size: 11px; }}
-            QFrame#quick-access-card {{
-                color: {text}; background: {surface}; border: 1px solid {border};
-                border-radius: 14px;
-            }}
-            QFrame#quick-access-card:hover, QFrame#quick-access-card:focus {{
-                background: {surface_hover}; border: 1px solid {accent};
-            }}
-            QLabel#quick-access-name {{ color: {text}; font-size: 12px; border: none; background: transparent; }}
-            QLabel#quick-access-arrow {{ color: {muted}; font-size: 12px; border: none; background: transparent; }}
-            QLabel#newtab-empty {{ color: {muted}; background: {surface}; border: 1px dashed {border}; border-radius: 14px; }}
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px; }}
-            QScrollBar::handle:vertical {{ background: {border}; border-radius: 4px; min-height: 36px; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            """
-        )
-
-    def _reflow_cards(self) -> None:
-        width = max(1, self._shell.width())
-        columns = 5 if width >= 860 else 3 if width >= 560 else 2
-        if columns == self._columns and self._grid.count() == len(self._cards):
-            return
-        self._columns = columns
-        while self._grid.count():
-            self._grid.takeAt(0)
-        for index, card in enumerate(self._cards):
-            self._grid.addWidget(card, index // columns, index % columns)
-        for column in range(columns):
-            self._grid.setColumnStretch(column, 1)
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.search and event.type() in (
+            QEvent.Type.FocusIn, QEvent.Type.FocusOut,
+        ):
+            focused = event.type() == QEvent.Type.FocusIn
+            self._hero.setProperty("focused", "true" if focused else "false")
+            repolish(self._hero)
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self._shell.setFixedWidth(max(280, min(960, self.viewport().width() - 64)))
-        self._reflow_cards()
+        self._arrange()
+
+    def _arrange(self) -> None:
+        """Fit type, spacing and the bottom row to the viewport."""
+        view = self.viewport().size()
+        available = max(280, view.width() - 2 * _SIDE_MARGIN)
+        self._hero.setFixedWidth(min(available, _HERO_WIDTH))
+        narrow = available < _NARROW
+        self._recent.setVisible(self._has_recent)
+        self._divider.setVisible(self._has_recent and not narrow)
+        self._bottom_layout.setDirection(
+            QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
+        )
+        wide = _CONTENT_WIDTH if self._has_recent and not narrow else 560
+        self._bottom.setFixedWidth(min(available, wide))
+
+        # The global stylesheet sets every font size, so this one must be a rule too.
+        size = max(42, min(round(view.width() * 0.043), 66))
+        self._title.setStyleSheet(f"font-size: {size}px;")
+        # Short windows give up air before they need a scroll bar.
+        air = max(0.35, min((view.height() - 420) / 440, 1.0))
+        for gap, size in ((self._brand_gap, 48), (self._title_gap, 42), (self._hero_gap, 50)):
+            gap.setFixedHeight(round(size * air))
+        self._place_corner_widgets()
+
+    def _place_corner_widgets(self) -> None:
+        width = max(self.viewport().width(), self._backdrop.width())
+        height = max(self.viewport().height(), self._backdrop.minimumSizeHint().height())
+        button = self._customize_btn
+        button.adjustSize()
+        button.move(width - button.width() - 27, height - button.height() - 23)
+        panel = self._customize_panel
+        panel.adjustSize()
+        panel.move(width - panel.width() - 27, button.y() - panel.height() - 10)
+
+    def _toggle_customize(self) -> None:
+        panel = self._customize_panel
+        panel.setVisible(panel.isHidden())
+        self._place_corner_widgets()
+        panel.raise_()

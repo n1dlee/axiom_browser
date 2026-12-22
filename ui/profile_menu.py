@@ -1,15 +1,18 @@
-"""Chrome-like account and overflow menus for the ONCA toolbar."""
+"""The toolbar menu and its ONCA Sync submenu."""
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget, QWidgetAction,
-)
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget, QWidgetAction
 
+from ui.controls import ShellMenu
 from ui.icons import shell_icon
-from ui.theme import theme_tokens, _DEFAULT_CHROME_THEME
+from ui.theme import _DEFAULT_CHROME_THEME, theme_tokens
+
+_AVATAR = 42
+_MENU_ICON = 16
+_SUBMENU_TITLE = "ONCA Sync"
 
 
 def google_account_icon(size: int = 26) -> QIcon:
@@ -66,53 +69,46 @@ def account_avatar_icon(image_bytes: bytes, size: int = 26) -> QIcon:
     return QIcon(output)
 
 
-class AxiomProfileMenu(QMenu):
+class _IconMenu(ShellMenu):
+    """A menu whose actions name the shell icon they show."""
+
+    def __init__(self, object_name: str, label: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self.setAccessibleName(label)
+        self._theme_name = _DEFAULT_CHROME_THEME
+
+    def _add_action(self, icon: str, label: str, callback, shortcut: str = "") -> QAction:
+        action = QAction(f"{label}\t{shortcut}" if shortcut else label, self)
+        action.setData(icon)
+        action.triggered.connect(lambda _checked=False: callback())
+        self.addAction(action)
+        return action
+
+    def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
+        color = theme_tokens(theme_name)["text_secondary"]
+        for action in self.actions():
+            name = action.data()
+            if isinstance(name, str):
+                action.setIcon(shell_icon(name, color, _MENU_ICON))
+
+
+class AxiomProfileMenu(_IconMenu):
     navigate_requested = pyqtSignal(str)
-    settings_requested = pyqtSignal()
-    extensions_requested = pyqtSignal()
     connect_requested = pyqtSignal()
     sync_requested = pyqtSignal()
     disconnect_requested = pyqtSignal()
     sync_settings_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("profile-menu")
-        self.setAccessibleName("Google account menu")
-        self.setMinimumWidth(326)
-        self._theme_name = _DEFAULT_CHROME_THEME
-
-        header_action = QWidgetAction(self)
-        header = QWidget()
-        header.setObjectName("profile-menu-header")
-        header.setMinimumHeight(116)
-        row = QHBoxLayout(header)
-        row.setContentsMargins(16, 14, 16, 14)
-        row.setSpacing(12)
-        self._avatar = QLabel()
-        self._avatar.setObjectName("profile-menu-avatar")
-        self._avatar.setFixedSize(46, 46)
-        self._avatar.setPixmap(google_account_icon(42).pixmap(42, 42))
-        self._avatar.setAccessibleName("Google account")
-        copy = QVBoxLayout()
-        copy.setSpacing(3)
-        self._title = QLabel("ONCA Sync")
-        self._title.setObjectName("profile-menu-title")
-        self._subtitle = QLabel("Not connected")
-        self._subtitle.setObjectName("profile-menu-subtitle")
-        self._subtitle.setWordWrap(True)
-        self._status_label = QLabel("Not connected")
-        self._status_label.setObjectName("profile-menu-status")
-        self._status_label.setWordWrap(True)
-        copy.addWidget(self._title)
-        copy.addWidget(self._subtitle)
-        copy.addWidget(self._status_label)
-        row.addWidget(self._avatar)
-        row.addLayout(copy, 1)
-        header_action.setDefaultWidget(header)
-        self.addAction(header_action)
+        super().__init__("profile-menu", "ONCA Sync account menu", parent)
+        self.setTitle(_SUBMENU_TITLE)
+        self.setMinimumWidth(290)
+        self._connected = False
+        self._busy = False
+        self.addAction(self._build_header())
         self.addSeparator()
-
         self._sync_action = self._add_action(
             "cloud", "Connect Google account", self._on_sync_action,
         )
@@ -124,71 +120,76 @@ class AxiomProfileMenu(QMenu):
             "key", "Passwords and autofill",
             lambda: self.navigate_requested.emit("https://passwords.google.com/"),
         )
-        self.addSeparator()
         self._sync_settings_action = self._add_action(
-            "sync", "ONCA Sync settings", self.sync_settings_requested.emit,
+            "sliders", "ONCA Sync settings", self.sync_settings_requested.emit,
         )
-        self._settings_action = self._add_action(
-            "settings", "ONCA settings", self.settings_requested.emit,
-        )
-        self._extensions_action = self._add_action(
-            "extensions", "Extensions", self.extensions_requested.emit,
-        )
-        self.addSeparator()
         self._disconnect_action = self._add_action(
             "signout", "Disconnect ONCA Sync", self.disconnect_requested.emit,
         )
-        self._connected = False
-        self._busy = False
         self.set_account(None, b"")
-        self.apply_theme(self._theme_name)
 
-    def _add_action(self, icon_name: str, label: str, callback) -> QAction:
-        action = QAction(label, self)
-        action.setData(icon_name)
-        action.triggered.connect(callback)
-        self.addAction(action)
+    def _build_header(self) -> QWidgetAction:
+        header = QWidget()
+        header.setObjectName("menu-header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(11, 9, 11, 9)
+        row.setSpacing(12)
+        self._avatar = QLabel()
+        self._avatar.setFixedSize(_AVATAR, _AVATAR)
+        self._title = QLabel(_SUBMENU_TITLE)
+        self._title.setObjectName("menu-title")
+        self._subtitle = QLabel()
+        self._subtitle.setObjectName("menu-text")
+        self._status_label = QLabel()
+        self._status_label.setObjectName("menu-note")
+        self._status_label.setWordWrap(True)
+        copy = QVBoxLayout()
+        copy.setSpacing(3)
+        for label in (self._title, self._subtitle, self._status_label):
+            copy.addWidget(label)
+        row.addWidget(self._avatar, 0, Qt.AlignmentFlag.AlignTop)
+        row.addLayout(copy, 1)
+        action = QWidgetAction(self)
+        action.setDefaultWidget(header)
         return action
-
-    def open_for(self, button: QPushButton) -> None:
-        point = button.mapToGlobal(button.rect().bottomRight())
-        self.popup(point - QPoint(self.sizeHint().width(), 0))
 
     def set_account(self, account, avatar_bytes: bytes = b"") -> None:
         self._connected = account is not None
         if account is None:
-            self._title.setText("ONCA Sync")
+            self._title.setText(_SUBMENU_TITLE)
             self._subtitle.setText("Not connected")
-            icon = google_account_icon(42)
+            icon = google_account_icon(_AVATAR)
             self._avatar.setAccessibleName("Google account not connected")
         else:
+            email = getattr(account, "email", "")
             self._title.setText(getattr(account, "display_name", "Google Account"))
-            self._subtitle.setText(getattr(account, "email", "Connected"))
-            icon = account_avatar_icon(avatar_bytes, 42)
-            self._avatar.setAccessibleName(
-                f"Google account {getattr(account, 'email', '')}".strip()
-            )
-        self._avatar.setPixmap(icon.pixmap(42, 42))
+            self._subtitle.setText(email or "Connected")
+            icon = account_avatar_icon(avatar_bytes, _AVATAR)
+            self._avatar.setAccessibleName(f"Google account {email}".strip())
+        self._avatar.setPixmap(icon.pixmap(QSize(_AVATAR, _AVATAR)))
         self._account_action.setVisible(self._connected)
         self._disconnect_action.setVisible(self._connected)
-        self._sync_action.setText("Sync now" if self._connected else "Connect Google account")
         self._sync_action.setData("sync" if self._connected else "cloud")
+        self._update_sync_action()
         self.apply_theme(self._theme_name)
 
     def set_sync_status(self, status) -> None:
         self._busy = bool(getattr(status, "busy", False))
         message = getattr(status, "message", "")
-        if self._connected and message:
+        if message:
             self._status_label.setText(message)
-        elif message:
-            self._status_label.setText(message)
-        self._sync_action.setEnabled(not self._busy)
+            # Without an account the line above already says "Not connected".
+            self._status_label.setHidden(message == self._subtitle.text())
+        self._update_sync_action(connecting=getattr(status, "state", "") == "connecting")
+
+    def _update_sync_action(self, connecting: bool = False) -> None:
         if self._busy:
-            self._sync_action.setText(
-                "Connecting…" if getattr(status, "state", "") == "connecting" else "Syncing…"
-            )
+            text = "Connecting…" if connecting else "Syncing…"
         else:
-            self._sync_action.setText("Sync now" if self._connected else "Connect Google account")
+            text = "Sync now" if self._connected else "Connect Google account"
+        self._sync_action.setText(text)
+        self._sync_action.setEnabled(not self._busy)
+        self.setTitle(f"{_SUBMENU_TITLE} — {text}" if self._busy else _SUBMENU_TITLE)
 
     def _on_sync_action(self) -> None:
         if self._connected:
@@ -196,121 +197,64 @@ class AxiomProfileMenu(QMenu):
         else:
             self.connect_requested.emit()
 
-    def apply_theme(self, theme_name: str) -> None:
-        self._theme_name = theme_name
-        tokens = theme_tokens(theme_name)
-        for action in self.actions():
-            icon_name = action.data()
-            if isinstance(icon_name, str):
-                action.setIcon(shell_icon(icon_name, tokens["text_secondary"], 17))
-        self.setStyleSheet(f"""
-            QMenu#profile-menu {{
-                background: {tokens['surface_1']};
-                color: {tokens['text_primary']};
-                border: 1px solid {tokens['border_strong']};
-                border-radius: 12px;
-                padding: 8px;
-                font-size: 12px;
-            }}
-            QMenu#profile-menu::item {{
-                min-height: 34px; padding: 4px 14px 4px 10px;
-                margin: 1px 0; border-radius: 7px;
-            }}
-            QMenu#profile-menu::item:selected {{
-                background: {tokens['surface_3']};
-                color: {tokens['text_primary']};
-            }}
-            QMenu#profile-menu::separator {{
-                height: 1px; background: {tokens['border_med']}; margin: 6px 4px;
-            }}
-            QWidget#profile-menu-header {{
-                background: {tokens['surface_2']};
-                border: 1px solid {tokens['border_med']};
-                border-radius: 10px;
-            }}
-            QLabel#profile-menu-title {{
-                color: {tokens['text_primary']}; font-size: 14px; font-weight: 600;
-            }}
-            QLabel#profile-menu-subtitle {{
-                color: {tokens['text_secondary']}; font-size: 11px;
-            }}
-            QLabel#profile-menu-status {{
-                color: {tokens['text_tertiary']}; font-size: 10px;
-            }}
-        """)
 
-
-class AxiomMoreMenu(QMenu):
+class AxiomMoreMenu(_IconMenu):
     new_tab_requested = pyqtSignal()
     history_requested = pyqtSignal()
     downloads_requested = pyqtSignal()
+    bookmarks_requested = pyqtSignal()
+    bookmarks_bar_toggled = pyqtSignal(bool)
     print_requested = pyqtSignal()
     extensions_requested = pyqtSignal()
     settings_requested = pyqtSignal()
+    about_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("more-menu")
-        self.setAccessibleName("Customize and control ONCA")
-        self.setMinimumWidth(238)
-        self._theme_name = _DEFAULT_CHROME_THEME
+        super().__init__("more-menu", "ONCA menu", parent)
+        self.setMinimumWidth(248)
+        self.profile = AxiomProfileMenu(self)
         self._new_tab_action = self._add_action(
-            "plus", "New tab", "Ctrl+T", self.new_tab_requested.emit,
+            "plus", "New tab", self.new_tab_requested.emit, "Ctrl+T",
         )
-        self.addSeparator()
         self._history_action = self._add_action(
-            "history", "History", "Ctrl+H", self.history_requested.emit,
+            "history", "History", self.history_requested.emit, "Ctrl+H",
         )
         self._downloads_action = self._add_action(
-            "download", "Downloads", "Ctrl+J", self.downloads_requested.emit,
+            "download", "Downloads", self.downloads_requested.emit, "Ctrl+J",
         )
-        self._print_action = self._add_action(
-            "print", "Print", "Ctrl+P", self.print_requested.emit,
+        self._bookmarks_action = self._add_action(
+            "bookmark", "Bookmarks", self.bookmarks_requested.emit, "Ctrl+Shift+O",
+        )
+        self._extensions_action = self._add_action(
+            "extensions", "Extensions", self.extensions_requested.emit,
         )
         self.addSeparator()
-        self._extensions_action = self._add_action(
-            "extensions", "Extensions", "", self.extensions_requested.emit,
+        self._bookmarks_bar_visible = False
+        self._bookmarks_bar_action = self._add_action(
+            "browser", "", self._toggle_bookmarks_bar, "Ctrl+Shift+B",
         )
+        self.set_bookmarks_bar_visible(False)
+        self._print_action = self._add_action(
+            "print", "Print", self.print_requested.emit, "Ctrl+P",
+        )
+        self.addMenu(self.profile).setData("user")
+        self.addSeparator()
         self._settings_action = self._add_action(
-            "settings", "Settings", "", self.settings_requested.emit,
+            "settings", "Settings", self.settings_requested.emit,
+        )
+        self._about_action = self._add_action(
+            "info", "About ONCA", self.about_requested.emit,
         )
         self.apply_theme(self._theme_name)
 
-    def _add_action(
-        self, icon_name: str, label: str, shortcut: str, callback,
-    ) -> QAction:
-        visible = f"{label}\t{shortcut}" if shortcut else label
-        action = QAction(visible, self)
-        action.setData(icon_name)
-        action.triggered.connect(callback)
-        self.addAction(action)
-        return action
+    def set_bookmarks_bar_visible(self, visible: bool) -> None:
+        self._bookmarks_bar_visible = visible
+        verb = "Hide" if visible else "Show"
+        self._bookmarks_bar_action.setText(f"{verb} bookmarks bar\tCtrl+Shift+B")
 
-    def open_for(self, button: QPushButton) -> None:
-        point = button.mapToGlobal(button.rect().bottomRight())
-        self.popup(point - QPoint(self.sizeHint().width(), 0))
+    def _toggle_bookmarks_bar(self) -> None:
+        self.bookmarks_bar_toggled.emit(not self._bookmarks_bar_visible)
 
     def apply_theme(self, theme_name: str) -> None:
-        self._theme_name = theme_name
-        tokens = theme_tokens(theme_name)
-        for action in self.actions():
-            icon_name = action.data()
-            if isinstance(icon_name, str):
-                action.setIcon(shell_icon(icon_name, tokens["text_secondary"], 17))
-        self.setStyleSheet(f"""
-            QMenu#more-menu {{
-                background: {tokens['surface_1']}; color: {tokens['text_primary']};
-                border: 1px solid {tokens['border_strong']}; border-radius: 10px;
-                padding: 6px; font-size: 12px;
-            }}
-            QMenu#more-menu::item {{
-                min-height: 32px; padding: 3px 12px 3px 9px;
-                margin: 1px 0; border-radius: 6px;
-            }}
-            QMenu#more-menu::item:selected {{
-                background: {tokens['surface_3']}; color: {tokens['text_primary']};
-            }}
-            QMenu#more-menu::separator {{
-                height: 1px; background: {tokens['border_med']}; margin: 5px 4px;
-            }}
-        """)
+        super().apply_theme(theme_name)
+        self.profile.apply_theme(theme_name)
