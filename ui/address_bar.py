@@ -29,6 +29,7 @@ class AxiomAddressBar(QWidget):
     adblock_toggled = pyqtSignal(bool)
     privacy_settings_requested = pyqtSignal()
     extensions_requested = pyqtSignal()
+    extensions_menu_requested = pyqtSignal(QWidget)  # the button to open below
     new_tab_requested = pyqtSignal()
     new_tab_url_requested = pyqtSignal(str)
     history_requested = pyqtSignal()
@@ -125,7 +126,10 @@ class AxiomAddressBar(QWidget):
         self._zoom_btn.clicked.connect(self.zoom_reset_requested)
         self._bookmark_btn.clicked.connect(self.bookmark_requested)
         self._downloads_btn.clicked.connect(self.downloads_requested)
-        self._extensions_btn.clicked.connect(self.extensions_requested)
+        self._extensions_btn.clicked.connect(
+            lambda: self.extensions_menu_requested.emit(self._extensions_btn)
+        )
+        self._leading_icon.triggered.connect(lambda _checked=False: self.focus_input())
         self._shield_btn.clicked.connect(
             lambda: self._shield_menu.open_below(self._shield_btn)
         )
@@ -183,10 +187,15 @@ class AxiomAddressBar(QWidget):
             "accent" if bookmarked else "text_secondary",
         )
         self._bookmark_btn.set_label(
-            "Remove bookmark" if bookmarked else "Save this page", "Ctrl+D"
+            "Remove bookmark" if bookmarked else "Save this page", "" if bookmarked else "Ctrl+D"
         )
         self._bookmark_btn.setProperty("active", "true" if bookmarked else "false")
         repolish(self._bookmark_btn)
+
+    def set_web_page(self, is_web_page: bool) -> None:
+        """Offer page actions only where there is a page to act on."""
+        self._bookmark_btn.setEnabled(is_web_page)
+        self._more_menu.set_print_enabled(is_web_page)
 
     def set_bookmarks_bar_visible(self, visible: bool) -> None:
         self._more_menu.set_bookmarks_bar_visible(visible)

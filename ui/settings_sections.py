@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QFileDialog, QGridLayout, QLabel, QLineEdit, QVBoxLa
 from core.adblock import AdBlockInterceptor
 from storage.bookmarks_manager import BookmarksManager
 from storage.history_manager import HistoryManager
-from system.settings_manager import DEFAULT_SETTINGS, SettingsManager
+from system.settings_manager import SettingsManager
 from system.version import ONCA_VERSION
 from ui.controls import SelectBox, Swatch, confirm
 from ui.rows import SettingRow
@@ -25,7 +25,6 @@ _SEARCH_ENGINES = {
     "Bing": "https://www.bing.com/search?q={}",
     "Yandex": "https://yandex.ru/search/?text={}",
 }
-_DEFAULT_HOME = DEFAULT_SETTINGS["startup"]["home_url"]
 _NO_IMAGE = "No image selected"
 _SWATCH_COLUMNS = 6
 _SHORTCUTS = (
@@ -213,12 +212,13 @@ class StartupSection(SettingsSection):
             True, self.restore_session_toggled.emit,
         )
         self._home_row = SettingRow(
-            "globe", "Home page", "Opens in place of ONCA pages when tabs are restored.",
+            "globe", "Home page", "Opens at startup when there are no tabs to restore. "
+            "Leave it empty for the new tab page.",
         )
         self._home = QLineEdit()
         self._home.setObjectName("setting-input")
         self._home.setAccessibleName("Home page address")
-        self._home.setPlaceholderText(_DEFAULT_HOME)
+        self._home.setPlaceholderText("New tab page")
         self._home.setFixedWidth(230)
         self._home.returnPressed.connect(self._save_home)
         self._home_row.add_control(self._home)
@@ -229,13 +229,12 @@ class StartupSection(SettingsSection):
     def refresh(self) -> None:
         self._restore.set_checked_silently(self._settings.get("startup.restore_session", True))
         if not self._home.hasFocus():
-            self._home.setText(self._settings.get("startup.home_url", _DEFAULT_HOME))
+            self._home.setText(self._settings.home_url())
 
     def _save_home(self) -> None:
-        url = self._home.text().strip()
-        if url:
-            self.home_url_changed.emit(url)
-            self._home_row.set_description("Home page saved.", "success")
+        self.home_url_changed.emit(self._home.text().strip())
+        self._home.setText(self._settings.home_url())
+        self._home_row.set_description("Home page saved.", "success")
 
 
 class BookmarksSection(SettingsSection):

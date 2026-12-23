@@ -40,6 +40,7 @@ class AxiomDevToolsPanel(QWidget):
             self._devtools_view = QWebEngineView(self)
             self._devtools_page = QWebEnginePage(profile, self._devtools_view)
             self._devtools_view.setPage(self._devtools_page)
+            self._devtools_page.windowCloseRequested.connect(self.close_panel)
             self.layout().replaceWidget(self._placeholder, self._devtools_view)
             self._placeholder.hide()
 

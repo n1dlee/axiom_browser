@@ -48,6 +48,10 @@ class CommandRegistry:
             del self._commands[command_id]
         return len(ids)
 
+    def by_source(self, source: str) -> list[Command]:
+        """Commands of one source in the order they were registered."""
+        return [command for command in self._commands.values() if command.source == source]
+
     def get(self, command_id: str) -> Command | None:
         return self._commands.get(command_id)
 

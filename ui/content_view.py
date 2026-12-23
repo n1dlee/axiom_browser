@@ -13,33 +13,35 @@ class _AxiomPage(QWebEnginePage):
     Custom QWebEnginePage that routes new-window / new-tab requests
     (middle-click, Ctrl+click, target="_blank", window.open()) back to
     the owning view via a factory callback so the main window can open
-    a proper background tab.
+    a proper tab.
     """
 
     def __init__(self, profile: QWebEngineProfile, parent=None) -> None:
         super().__init__(profile, parent)
-        self._factory: Optional[Callable[[], Optional[QWebEnginePage]]] = None
+        self._factory: Optional[Callable[[bool], Optional[QWebEnginePage]]] = None
 
-    def set_factory(self, factory: Callable[[], Optional[QWebEnginePage]]) -> None:
+    def set_factory(self, factory: Callable[[bool], Optional[QWebEnginePage]]) -> None:
         self._factory = factory
 
     def createWindow(
         self, win_type: "QWebEnginePage.WebWindowType"
     ) -> Optional[QWebEnginePage]:
         if self._factory is not None:
-            return self._factory()
+            background = win_type == QWebEnginePage.WebWindowType.WebBrowserBackgroundTab
+            return self._factory(background)
         return None
 
 
 class AxiomContentView(QWebEngineView):
     page_title_changed = pyqtSignal(int, str)   # tab_id, title
     page_url_changed   = pyqtSignal(int, QUrl)  # tab_id, url
+    page_load_started  = pyqtSignal(int)        # tab_id
     page_load_finished = pyqtSignal(int, bool)  # tab_id, ok
     page_icon_changed  = pyqtSignal(int)         # tab_id
 
     # Emitted when the page requests a new tab (middle / Ctrl+click, _blank).
     # The main window must respond synchronously by calling accept_new_page().
-    new_window_needed = pyqtSignal()
+    new_window_needed = pyqtSignal(bool)         # open in the background
 
     def __init__(
         self,
@@ -72,6 +74,7 @@ class AxiomContentView(QWebEngineView):
     def _connect_signals(self) -> None:
         self.titleChanged.connect(self._on_title_changed)
         self.urlChanged.connect(self._on_url_changed)
+        self.loadStarted.connect(lambda: self.page_load_started.emit(self._tab_id))
         self.loadFinished.connect(self._on_load_finished)
         self.iconChanged.connect(self._on_icon_changed)
 
@@ -81,7 +84,7 @@ class AxiomContentView(QWebEngineView):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(event.globalPos())
 
-    def _on_new_page_requested(self) -> Optional[QWebEnginePage]:
+    def _on_new_page_requested(self, background: bool) -> Optional[QWebEnginePage]:
         """
         Called synchronously by _AxiomPage.createWindow().
         Emits new_window_needed — the connected slot in main_window is
@@ -90,7 +93,7 @@ class AxiomContentView(QWebEngineView):
         to Chromium.
         """
         self._pending_new_page = None
-        self.new_window_needed.emit()
+        self.new_window_needed.emit(background)
         return self._pending_new_page
 
     def accept_new_page(self, page: QWebEnginePage) -> None:

@@ -46,6 +46,11 @@ class BrowserEngine:
             QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
         )
 
+        # Sites ask again after a restart, so a mistaken "Allow" never lasts.
+        self._profile.setPersistentPermissionsPolicy(
+            QWebEngineProfile.PersistentPermissionsPolicy.StoreInMemory
+        )
+
         self._apply_settings()
 
         if interceptor is not None:
@@ -84,6 +89,11 @@ class BrowserEngine:
 
         # Required for createWindow() routing — see rationale above.
         s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows,       True)
+
+        # "Copy" buttons only write; reading the clipboard still asks first.
+        s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard,   True)
+        # Lets sites ask to share the screen; the user picks what they see.
+        s.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled,           True)
 
         # Disabled: focus-stealing is an abuse vector with negligible legit use.
         s.setAttribute(QWebEngineSettings.WebAttribute.AllowWindowActivationFromJavaScript, False)

@@ -48,6 +48,7 @@ class AxiomDownloadsPage(LibraryPage):
         )
         row.setToolTip(entry.source_url)
         folder = IconButton("folder", "Show in folder", theme_name=self._theme_name)
+        folder.setEnabled(os.path.isdir(os.path.dirname(entry.save_path)))
         folder.clicked.connect(lambda: show_in_folder(entry.save_path))
         row.add_control(folder)
         finished = entry.status == DownloadStatus.COMPLETED and os.path.exists(entry.save_path)

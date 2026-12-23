@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.controls import IconButton, retint
+from ui.theme import _DEFAULT_CHROME_THEME
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class AxiomPanelHost(QFrame):
         self.setMaximumWidth(520)
         self._panels: dict[str, PanelContribution] = {}
         self._active_panel_id: str | None = None
+        self._theme_name = _DEFAULT_CHROME_THEME
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -60,13 +62,15 @@ class AxiomPanelHost(QFrame):
             raise ValueError("Panel id and title are required")
         self._panels[contribution.panel_id] = contribution
         self._stack.addWidget(contribution.widget)
+        self._theme_panel(contribution.widget)
 
     def unregister_source(self, source: str) -> int:
         ids = [key for key, value in self._panels.items() if value.source == source]
         for panel_id in ids:
             contribution = self._panels.pop(panel_id)
             self._stack.removeWidget(contribution.widget)
-            contribution.widget.setParent(None)
+            contribution.widget.hide()
+            contribution.widget.deleteLater()
             if self._active_panel_id == panel_id:
                 self.close_panel()
         return len(ids)
@@ -83,9 +87,7 @@ class AxiomPanelHost(QFrame):
         self._title.setAccessibleName(f"{contribution.title} side panel")
         self._stack.setCurrentWidget(contribution.widget)
         self.show()
-        refresh = getattr(contribution.widget, "refresh", None)
-        if callable(refresh):
-            refresh()
+        self._refresh_active()
         self.panel_changed.emit(panel_id)
         return True
 
@@ -96,5 +98,24 @@ class AxiomPanelHost(QFrame):
         self.hide()
         self.panel_changed.emit(None)
 
+    def refresh_source(self, source: str) -> None:
+        """Update the open panel if it belongs to ``source``."""
+        contribution = self._panels.get(self._active_panel_id or "")
+        if contribution is not None and contribution.source == source:
+            self._refresh_active()
+
+    def _refresh_active(self) -> None:
+        refresh = getattr(self._panels[self._active_panel_id].widget, "refresh", None)
+        if callable(refresh):
+            refresh()
+
     def apply_theme(self, theme_name: str) -> None:
+        self._theme_name = theme_name
         retint(self, theme_name)
+        for contribution in self._panels.values():
+            self._theme_panel(contribution.widget)
+
+    def _theme_panel(self, panel: QWidget) -> None:
+        apply_theme = getattr(panel, "apply_theme", None)
+        if callable(apply_theme):
+            apply_theme(self._theme_name)

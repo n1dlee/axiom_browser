@@ -3,13 +3,18 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import json
+import logging
 from pathlib import Path
 import subprocess
 import sys
 import threading
 
 
+from system.brand import PLUGIN_HOST_EXECUTABLE
+
 MAX_MESSAGE_BYTES = 1_000_000
+
+_log = logging.getLogger(__name__)
 
 
 class PluginRuntimeError(RuntimeError):
@@ -40,27 +45,31 @@ class PluginRuntime:
         runner = Path(__file__).with_name("runner.py").resolve()
         self._data_dir.mkdir(parents=True, exist_ok=True)
         if getattr(sys, "frozen", False):
-            host = Path(sys.executable).with_name("OncaPluginHost.exe")
+            folder = Path(PLUGIN_HOST_EXECUTABLE).stem
+            host = Path(sys.executable).parent / folder / PLUGIN_HOST_EXECUTABLE
             if not host.is_file():
-                raise PluginRuntimeError("OncaPluginHost.exe is missing from the installation")
+                raise PluginRuntimeError(f"{host.name} is missing from the installation")
             command = [str(host), str(self._plugin_dir), self._entrypoint]
         else:
             command = [
                 sys.executable, "-I", str(runner), str(self._plugin_dir),
                 self._entrypoint,
             ]
-        self._process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            cwd=str(self._data_dir),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        try:
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                cwd=str(self._data_dir),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as exc:
+            raise PluginRuntimeError(f"Plugin process could not start: {exc}") from exc
         self._stderr_tail.clear()
         # An unread pipe fills up and would freeze a plugin that logs a lot.
         self._stderr_reader = threading.Thread(
@@ -101,9 +110,12 @@ class PluginRuntime:
                     self.stop()
                     raise PluginRuntimeError("Plugin call timed out") from exc
             if not line:
-                error = self._recent_stderr()
+                output = self._recent_stderr().strip()
                 self.stop()
-                raise PluginRuntimeError(f"Plugin process stopped unexpectedly: {error}")
+                _log.warning("Plugin process stopped: %s", output)
+                # The last line of a traceback names the error.
+                reason = output.splitlines()[-1] if output else "no error output"
+                raise PluginRuntimeError(f"Plugin process stopped unexpectedly: {reason}")
             try:
                 response = json.loads(line)
             except json.JSONDecodeError as exc:

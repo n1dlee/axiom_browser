@@ -178,6 +178,10 @@ QPushButton#nav-item[active=true] {
     background: %(accent_dim)s; color: %(accent)s; font-weight: 600;
 }
 
+QLabel#toast {
+    background: %(surface_raised)s; border: 1px solid %(border)s; border-radius: 10px;
+    color: %(text_primary)s; font-size: 13px; padding: 11px 16px;
+}
 QFrame#panel-host { background: %(sidebar)s; border-left: 1px solid %(border)s; }
 QWidget#panel-header { border-bottom: 1px solid %(border)s; min-height: 48px; max-height: 48px; }
 QLabel#panel-title { font-size: 14px; font-weight: 600; }

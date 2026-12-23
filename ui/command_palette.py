@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
 
 from core.commands import Command, CommandRegistry
 
+_MAX_COMMANDS = 200
+
 
 @dataclass(frozen=True)
 class TabPaletteEntry:
@@ -67,6 +69,8 @@ class AxiomCommandPalette(QDialog):
         self._input.textChanged.connect(self._refresh)
         self._input.move_requested.connect(self._move_selection)
         self._input.accept_requested.connect(self._activate_current)
+        # A click runs the command; Qt alone would wait for a double click.
+        self._results.itemClicked.connect(lambda _item: self._activate_current())
         self._results.itemActivated.connect(lambda _item: self._activate_current())
 
     def open_commands(self) -> None:
@@ -97,7 +101,7 @@ class AxiomCommandPalette(QDialog):
         query = self._input.text().strip().casefold()
         self._results.clear()
         if self._mode == "commands":
-            for command in self._registry.search(query):
+            for command in self._registry.search(query, limit=_MAX_COMMANDS):
                 subtitle = command.description or command.command_id
                 if command.shortcut:
                     subtitle = f"{subtitle}    {command.shortcut}"
@@ -126,7 +130,7 @@ class AxiomCommandPalette(QDialog):
 
     def _activate_current(self) -> None:
         item = self._results.currentItem()
-        if item is None:
+        if item is None or not self.isVisible():
             return
         payload = item.data(Qt.ItemDataRole.UserRole)
         self.hide()

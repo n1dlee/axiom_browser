@@ -8,6 +8,8 @@ Build command (from project root, inside .venv):
 Output: dist/ONCA/ONCA.exe  (one-directory build)
 """
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 block_cipher = None
@@ -26,6 +28,11 @@ a = Analysis(
         ("assets/onca.ico",        "assets"),
         # Adblock domain list
         ("core/blocklist.txt",     "core"),
+        # Extensions offered on the Extensions page
+        *(
+            (str(file), str(file.parent))
+            for file in Path("examples/plugins").glob("*/*") if file.is_file()
+        ),
     ],
     hiddenimports=[
         # PyQt6 WebEngine requires explicit listing in some hook versions

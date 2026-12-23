@@ -17,7 +17,7 @@ DEFAULT_SETTINGS: dict = {
     },
     "startup": {
         "restore_session": True,
-        "home_url": "https://www.google.com",
+        "home_url": "",          # empty = the new tab page
     },
     "search": {
         "engine_url": "https://www.google.com/search?q={}",
@@ -56,6 +56,10 @@ DEFAULT_SETTINGS: dict = {
         "include_extensions": True,
     },
 }
+
+# Saved by earlier versions as the default, not chosen by the user. An address
+# the user enters always gets a path, so it never looks like this one.
+_OLD_DEFAULT_HOME = "https://www.google.com"
 
 _SYNC_SETTING_PATHS = (
     "startup.restore_session",
@@ -107,6 +111,11 @@ class SettingsManager:
                 "Could not read settings from %s: %s — using defaults.",
                 self._path, exc,
             )
+
+    def home_url(self) -> str:
+        """The page to open at startup, or '' for the new tab page."""
+        url = self.get("startup.home_url", "")
+        return "" if not isinstance(url, str) or url == _OLD_DEFAULT_HOME else url
 
     def save(self) -> None:
         parent = os.path.dirname(self._path)

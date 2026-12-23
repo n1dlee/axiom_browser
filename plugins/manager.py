@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,11 @@ from plugins.manifest import PluginManifest, load_manifest
 from plugins.permissions import PermissionBroker
 from plugins.runtime import PluginRuntime, PluginRuntimeError
 from system.version import AXIOM_VERSION
+
+_log = logging.getLogger(__name__)
+
+# Covers starting the process and the plugin's own imports, not only the call.
+_START_TIMEOUT = 10.0
 
 
 @dataclass
@@ -58,12 +64,65 @@ class PluginManager:
         return self.records()
 
     def restore_enabled(self) -> None:
-        for plugin_id in tuple(self._restore_ids):
+        """Start every extension that was on, one after another."""
+        for plugin_id in self.pending_restore():
+            runtime, error = None, ""
             try:
-                self.enable(plugin_id)
-            except (PermissionError, PluginRuntimeError):
-                pass
-        self._restore_ids.clear()
+                runtime = self.launch(plugin_id)
+            except (PermissionError, PluginRuntimeError) as exc:
+                error = str(exc)
+            self.adopt(plugin_id, runtime, error)
+
+    def pending_restore(self) -> tuple[str, ...]:
+        """Extensions that were on last time and have not been started yet."""
+        return tuple(sorted(self._restore_ids))
+
+    def launch(self, plugin_id: str) -> PluginRuntime:
+        """Start and activate a process; safe to call from a worker thread."""
+        record = self._require(plugin_id)
+        missing = set(record.manifest.permissions) - self.permissions.granted(plugin_id)
+        if missing:
+            raise PermissionError(f"Permissions not granted: {', '.join(sorted(missing))}")
+        runtime = PluginRuntime(
+            record.path, record.manifest.entrypoint, self.root / "data" / plugin_id,
+        )
+        try:
+            self._activate(runtime, plugin_id)
+        except PluginRuntimeError:
+            runtime.stop()
+            raise
+        return runtime
+
+    def adopt(self, plugin_id: str, runtime: PluginRuntime | None, error: str = "") -> None:
+        """Record the outcome of a restoring launch()."""
+        if plugin_id not in self._restore_ids or plugin_id not in self._records:
+            # Switched by hand or removed while it was starting.
+            if runtime is not None:
+                runtime.stop()
+            return
+        self._settle(plugin_id, runtime, error)
+
+    @staticmethod
+    def _stop(plugin_id: str, runtime: PluginRuntime) -> None:
+        try:
+            runtime.call("deactivate", {}, timeout=0.5)
+        except PluginRuntimeError as exc:
+            _log.info("%s did not deactivate cleanly: %s", plugin_id, exc)
+        runtime.stop()
+
+    @staticmethod
+    def _activate(runtime: PluginRuntime, plugin_id: str) -> None:
+        runtime.call("activate", {"plugin_id": plugin_id}, timeout=_START_TIMEOUT)
+
+    def _settle(self, plugin_id: str, runtime: PluginRuntime | None, error: str) -> None:
+        record = self._require(plugin_id)
+        self._restore_ids.discard(plugin_id)
+        record.enabled = runtime is not None
+        record.error = error
+        if runtime is not None:
+            self._runtimes[plugin_id] = runtime
+            record.crash_count = 0
+        self._save_states()
 
     def records(self) -> list[PluginRecord]:
         return sorted(self._records.values(), key=lambda record: record.manifest.name.casefold())
@@ -75,7 +134,7 @@ class PluginManager:
                 "id": record.manifest.plugin_id,
                 "name": record.manifest.name,
                 "version": record.manifest.version,
-                "enabled": record.enabled,
+                "enabled": self._is_on(record),
             }
             for record in self.records()
         ]
@@ -129,7 +188,7 @@ class PluginManager:
         entrypoint = (source_path / manifest.entrypoint).resolve()
         if source_path not in entrypoint.parents or not entrypoint.is_file():
             raise ValueError("Plugin entrypoint does not exist")
-        was_enabled = current.enabled
+        was_enabled = self._is_on(current)
         if was_enabled:
             self.disable(manifest.plugin_id)
         staging = Path(tempfile.mkdtemp(prefix=f".{manifest.plugin_id}-update-", dir=self.installed_dir))
@@ -153,46 +212,29 @@ class PluginManager:
             raise
         record = PluginRecord(manifest, current.path)
         self._records[manifest.plugin_id] = record
+        self._save_states()
         if was_enabled:
             self.enable(manifest.plugin_id)
-        self._save_states()
         return record
 
     def enable(self, plugin_id: str) -> PluginRecord:
         record = self._require(plugin_id)
-        missing = set(record.manifest.permissions) - self.permissions.granted(plugin_id)
-        if missing:
-            raise PermissionError(f"Permissions not granted: {', '.join(sorted(missing))}")
-        runtime = PluginRuntime(
-            record.path,
-            record.manifest.entrypoint,
-            self.root / "data" / plugin_id,
-        )
+        if record.enabled and plugin_id in self._runtimes:
+            return record
         try:
-            runtime.start()
-            runtime.call("activate", {"plugin_id": plugin_id})
+            runtime = self.launch(plugin_id)
         except PluginRuntimeError as exc:
-            runtime.stop()
-            record.error = str(exc)
-            record.crash_count += 1
-            record.enabled = False
-            self._save_states()
+            self._settle(plugin_id, None, str(exc))
             raise
-        self._runtimes[plugin_id] = runtime
-        record.enabled = True
-        record.error = ""
-        self._save_states()
+        self._settle(plugin_id, runtime, "")
         return record
 
     def disable(self, plugin_id: str) -> PluginRecord:
         record = self._require(plugin_id)
         runtime = self._runtimes.pop(plugin_id, None)
         if runtime:
-            try:
-                runtime.call("deactivate", {}, timeout=0.5)
-            except PluginRuntimeError:
-                pass
-            runtime.stop()
+            self._stop(plugin_id, runtime)
+        self._restore_ids.discard(plugin_id)
         record.enabled = False
         self._save_states()
         return record
@@ -205,7 +247,9 @@ class PluginManager:
         if runtime is None:
             raise PluginRuntimeError("Plugin runtime is unavailable")
         try:
-            return runtime.call(event, payload)
+            if not runtime.running:
+                self._activate(runtime, plugin_id)
+            result = runtime.call(event, payload)
         except PluginRuntimeError as exc:
             record.error = str(exc)
             record.crash_count += 1
@@ -213,6 +257,12 @@ class PluginManager:
                 self.disable(plugin_id)
             self._save_states()
             raise
+        # Only failures in a row count as a crash loop.
+        if record.crash_count or record.error:
+            record.crash_count = 0
+            record.error = ""
+            self._save_states()
+        return result
 
     def uninstall(self, plugin_id: str) -> None:
         record = self._require(plugin_id)
@@ -234,13 +284,14 @@ class PluginManager:
         # Preserve enabled state for the next launch while still terminating
         # every worker process cleanly.
         for plugin_id, runtime in list(self._runtimes.items()):
-            try:
-                runtime.call("deactivate", {}, timeout=0.5)
-            except PluginRuntimeError:
-                pass
-            runtime.stop()
+            self._stop(plugin_id, runtime)
             del self._runtimes[plugin_id]
         self._save_states()
+        self._restore_ids.clear()
+
+    def _is_on(self, record: PluginRecord) -> bool:
+        """Whether the user has it on, even while it is still starting."""
+        return record.enabled or record.manifest.plugin_id in self._restore_ids
 
     def _require(self, plugin_id: str) -> PluginRecord:
         record = self._records.get(plugin_id)
@@ -264,7 +315,7 @@ class PluginManager:
         self.root.mkdir(parents=True, exist_ok=True)
         state = {
             plugin_id: {
-                "enabled": record.enabled,
+                "enabled": self._is_on(record),
                 "error": record.error,
                 "crash_count": record.crash_count,
             }

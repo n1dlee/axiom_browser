@@ -17,6 +17,7 @@ The output is dist\\ONCA\\ — a self-contained folder with ONCA.exe.
 Run tools\\install.py afterwards to install it system-wide.
 """
 
+import importlib.util
 import io
 import subprocess
 import sys
@@ -35,6 +36,15 @@ SPEC   = ROOT / "axiom.spec"
 PNG    = ROOT / "assets" / "onca.png"
 ICO    = ROOT / "assets" / "onca.ico"
 DIST   = ROOT / "dist" / "ONCA"
+HOST_NAME = "OncaPluginHost"
+HOST_EXE  = DIST / HOST_NAME / f"{HOST_NAME}.exe"
+
+# PyInstaller only packs what the host itself imports, while extensions may use
+# the whole standard library.  These parts make no sense in a worker process.
+_NOT_FOR_EXTENSIONS = {
+    "antigravity", "ensurepip", "idlelib", "lib2to3", "pydoc_data", "test", "this", "tkinter",
+    "turtle", "turtledemo", "venv",
+}
 
 
 def step(msg: str) -> None:
@@ -94,6 +104,16 @@ def make_icon() -> None:
     print(f"  Written: {ICO.relative_to(ROOT)}")
 
 
+def host_module_options() -> list[str]:
+    options = []
+    for name in sorted(sys.stdlib_module_names - _NOT_FOR_EXTENSIONS):
+        spec = None if name.startswith("_") else importlib.util.find_spec(name)
+        if spec is not None:
+            is_package = spec.submodule_search_locations is not None
+            options += ["--collect-submodules" if is_package else "--hidden-import", name]
+    return options
+
+
 def build() -> None:
     step("Running PyInstaller")
     run(str(PYI), str(SPEC), "--noconfirm", "--clean")
@@ -101,12 +121,13 @@ def build() -> None:
     (ROOT / "build" / "plugin-host-spec").mkdir(parents=True, exist_ok=True)
     run(
         str(PYI),
-        "--onefile",
-        "--name", "OncaPluginHost",
+        "--onedir",   # a one-file host would unpack itself on every start
+        "--name", HOST_NAME,
         "--distpath", str(DIST),
         "--workpath", str(ROOT / "build" / "plugin-host"),
         "--specpath", str(ROOT / "build" / "plugin-host-spec"),
         "--noconfirm",
+        *host_module_options(),
         str(ROOT / "plugin_host_main.py"),
     )
 
@@ -119,10 +140,9 @@ def report() -> None:
         print(f"  ONCA.exe  ({size_mb:.1f} MB)")
         total = sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file())
         print(f"  Bundle total: {total / 1024 / 1024:.0f} MB  →  {DIST}")
-        plugin_host = DIST / "OncaPluginHost.exe"
-        if not plugin_host.exists():
-            sys.exit(f"[ERROR] Expected plugin host not found: {plugin_host}")
-        print(f"  Plugin host: {plugin_host.name}")
+        if not HOST_EXE.exists():
+            sys.exit(f"[ERROR] Expected plugin host not found: {HOST_EXE}")
+        print(f"  Plugin host: {HOST_EXE.relative_to(DIST)}")
         print()
         print("  Next step:")
         print(f"    {PYTHON} tools\\install.py")

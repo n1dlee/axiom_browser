@@ -196,6 +196,7 @@ class SearchField(QLineEdit):
         self.setAccessibleName(placeholder)
         self.setClearButtonEnabled(True)
         self._icon = self.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        self._icon.triggered.connect(lambda _checked=False: self.setFocus())
         self.apply_theme(_DEFAULT_CHROME_THEME)
 
     def apply_theme(self, theme_name: str) -> None:

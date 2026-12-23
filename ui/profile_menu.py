@@ -252,6 +252,9 @@ class AxiomMoreMenu(_IconMenu):
         verb = "Hide" if visible else "Show"
         self._bookmarks_bar_action.setText(f"{verb} bookmarks bar\tCtrl+Shift+B")
 
+    def set_print_enabled(self, enabled: bool) -> None:
+        self._print_action.setEnabled(enabled)
+
     def _toggle_bookmarks_bar(self) -> None:
         self.bookmarks_bar_toggled.emit(not self._bookmarks_bar_visible)
 

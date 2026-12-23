@@ -24,9 +24,23 @@ Supported host events are:
 - `command.submit` after a host-rendered text prompt;
 - `panel.open` when a declared side panel is opened or refreshed.
 
-Panels return data, not Qt widgets or executable HTML. ONCA renders the returned
-JSON in a constrained native container. This keeps plugin code outside the UI
-process.
+Panels return data, not Qt widgets or executable HTML. Return a list of entries:
+strings, or objects whose `title` and `url` become a link and whose other fields
+are shown as text below it. ONCA escapes everything, and only `http` and `https`
+links can be opened. This keeps plugin code outside the UI process.
+
+The package folder is importable, so an entrypoint can be split into several
+modules. The standard library is available except `tkinter` and developer tools.
+Starting may take up to 10 seconds, and every later call up to 2 seconds. After a
+crash the next call starts a new process and sends `activate` again. Three
+failures in a row turn the extension off.
+
+## Where contributions appear
+
+Commands and panels are listed under the Extensions button in the toolbar and in
+the command palette (`Ctrl+Shift+P`). A command may declare a `shortcut` such as
+`"Ctrl+Alt+Y"`. It must start with `Ctrl` or `Alt`; keys that the browser, text
+editing or another extension already uses are ignored.
 
 ## Manifest
 
@@ -59,7 +73,8 @@ Available permissions are `tabs.read`, `tabs.write`, `history.read`,
 `downloads.start`, `storage.local`, `network.hosts`, and `page.content`.
 
 Required permissions are displayed before installation and stored as revocable
-grants. The host omits active-tab data unless `tabs.read` is granted. API v1 does
+grants. Installing turns the extension on; an update stays on, and its dialog
+names the permissions of the new version. The host omits active-tab data unless `tabs.read` is granted. API v1 does
 not expose raw database connections, the WebEngine profile, or main-window
 objects.
 

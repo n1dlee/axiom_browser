@@ -27,6 +27,7 @@ _DEFAULT_ICON = "globe"
 
 class _ShellTabBar(QTabBar):
     empty_area_double_clicked = pyqtSignal()
+    middle_clicked = pyqtSignal(int)  # tab index
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,6 +57,14 @@ class _ShellTabBar(QTabBar):
         option.text += _NO_BREAK_SPACE * max(
             0, spare // metrics.horizontalAdvance(_NO_BREAK_SPACE)
         )
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        index = self.tabAt(event.position().toPoint())
+        if event.button() == Qt.MouseButton.MiddleButton and index >= 0:
+            self.middle_clicked.emit(index)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if (
@@ -88,6 +97,8 @@ class AxiomTabBar(QWidget):
         self._programmatic_change = False
         # Tabs without a site icon, by the name of the shell icon they show.
         self._shell_icons: dict[int, str] = {}
+        # Settings, history and the like exist only once.
+        self._single_tabs: set[int] = set()
         self._setup_ui()
         self._connect_signals()
 
@@ -132,6 +143,9 @@ class AxiomTabBar(QWidget):
         self._tab_bar.currentChanged.connect(self._on_current_changed)
         self._tab_bar.customContextMenuRequested.connect(self._on_tab_context_menu)
         self._tab_bar.empty_area_double_clicked.connect(self.new_tab_requested)
+        self._tab_bar.middle_clicked.connect(
+            lambda index: self.tab_close_requested.emit(self._tab_bar.tabData(index))
+        )
         self._new_btn.clicked.connect(self.new_tab_requested)
 
     def _on_current_changed(self, index: int) -> None:
@@ -150,6 +164,7 @@ class AxiomTabBar(QWidget):
 
         menu = ShellMenu(self)
         duplicate = menu.addAction("Duplicate tab")
+        duplicate.setEnabled(tab_id not in self._single_tabs)
         menu.addSeparator()
         close = menu.addAction("Close tab")
         close_others = menu.addAction("Close other tabs")
@@ -190,6 +205,7 @@ class AxiomTabBar(QWidget):
     def remove_tab(self, tab_id: int) -> None:
         index = self._find_index(tab_id)
         self._shell_icons.pop(tab_id, None)
+        self._single_tabs.discard(tab_id)
         if index >= 0:
             self._tab_bar.removeTab(index)
             self._fit_tabs()
@@ -214,6 +230,10 @@ class AxiomTabBar(QWidget):
             self._shell_icons[tab_id] = name
             accent = theme_tokens(self._theme_name)["accent"]
             self._tab_bar.setTabIcon(index, shell_icon(name, accent, _TAB_ICON))
+
+    def set_single(self, tab_id: int) -> None:
+        """Mark a tab that cannot be duplicated."""
+        self._single_tabs.add(tab_id)
 
     def set_active_tab(self, tab_id: int) -> None:
         index = self._find_index(tab_id)

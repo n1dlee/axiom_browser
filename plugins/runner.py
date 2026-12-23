@@ -20,6 +20,9 @@ def main() -> int:
     # stdout carries the protocol, so anything a plugin prints goes to stderr.
     protocol = sys.stdout
     sys.stdout = sys.stderr
+    # Extensions may consist of several modules.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(plugin_dir))
     namespace = runpy.run_path(str(entrypoint))
     handler = namespace.get("handle")
     if not callable(handler):
