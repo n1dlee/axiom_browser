@@ -41,10 +41,19 @@ Google connection setup, synced-data boundaries, conflict handling, and the
 preview-first Chrome importer are documented in
 [`docs/AXIOM_SYNC.md`](docs/AXIOM_SYNC.md).
 
+## Install
+
+Download `ONCA-Setup-0.8.0.exe` from the
+[releases page](https://github.com/n1dlee/axiom_browser/releases) and run it. It needs
+64-bit Windows 10 or 11 and no administrator rights. The file is not signed, so
+Windows may show a SmartScreen warning. Updating keeps bookmarks, history and settings.
+
 ## Extensions
 
-Open **Extensions** from the toolbar and install a local extension folder.
-Two development examples live under `examples/plugins/`. Extension code runs in
+Open **Extensions** from the menu or the toolbar. Two small extensions are included
+with ONCA (Reading List and Page Notes, sources in `examples/plugins/`); others are
+installed from a local folder. Installed extensions are used from the Extensions
+button in the toolbar. Chrome Web Store extensions are not supported. Extension code runs in
 a separate helper process and communicates with ONCA through bounded JSON
 messages. Local folder installation is developer mode; packages should only be
 installed from trusted sources.
@@ -60,4 +69,7 @@ The manifest and runtime contract are documented in
 ```
 
 The Windows bundle is written to `dist\ONCA\` and includes both `ONCA.exe` and
-the isolated `OncaPluginHost.exe` worker.
+the isolated `OncaPluginHost` worker with the standard library for extensions.
+
+`tools\install.py` installs that bundle on this computer. `tools\package.py` packs it
+into a single `dist\ONCA-Setup-<version>.exe` for a release.

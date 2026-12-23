@@ -25,15 +25,20 @@ OR  run %LOCALAPPDATA%\\Programs\\ONCA\\uninstall.bat
 import argparse
 import contextlib
 import io
+import lzma
 import os
 import shutil
 import subprocess
 import sys
+import time
 import winreg
+import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 # Force UTF-8 output so cp1251 terminals don't choke on non-ASCII chars.
-if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
+# The setup program has no console, so there sys.stdout is None.
+if sys.stdout and sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
@@ -44,12 +49,27 @@ APP_NAME = "ONCA Browser"
 APP_VER  = "0.8.0"
 APP_PUB  = "ONCA Project"
 
+
+class InstallError(Exception):
+    """A problem the user can solve; the text is shown as it is."""
+
+
+def _desktop() -> Path:
+    """The real desktop folder, which OneDrive often moves."""
+    folders = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, folders) as key:
+            return Path(os.path.expandvars(winreg.QueryValueEx(key, "Desktop")[0]))
+    except OSError:
+        return Path.home() / "Desktop"
+
+
 # Installation targets
 LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
 INSTALL_DIR = LOCAL / "Programs" / "ONCA"
 START_MENU  = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) \
               / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-DESKTOP     = Path.home() / "Desktop"
+DESKTOP     = _desktop()
 EXE_PATH    = INSTALL_DIR / "ONCA.exe"
 
 # Registry key (HKCU — no admin required)
@@ -75,7 +95,7 @@ def make_shortcut(target: Path, shortcut_path: Path, description: str = "") -> N
     )
     subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-        check=True, capture_output=True,
+        check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
     )
 
 
@@ -121,18 +141,78 @@ echo Done.
     bat.write_text(content, encoding="utf-8")
 
 
-def install() -> None:
-    if not DIST.exists():
-        sys.exit(
-            f"[ERROR] Built app not found at {DIST}\n"
+def _unpack(source: Path, target: Path, progress: Callable[[float], None]) -> None:
+    """Fill ``target`` from the built folder or from the archive inside the setup program."""
+    if source.is_dir():
+        shutil.copytree(source, target)
+        return
+    with zipfile.ZipFile(source) as archive:
+        files = archive.infolist()
+        total = sum(file.file_size for file in files) or 1
+        done = 0
+        for file in files:
+            archive.extract(file, target)
+            done += file.file_size
+            progress(done / total)
+
+
+def _rename(source: Path, target: Path) -> None:
+    # A virus scanner may hold freshly written files for a moment.
+    for _attempt in range(20):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            time.sleep(0.25)
+    source.rename(target)
+
+
+def place_files(source: Path, progress: Callable[[float], None]) -> None:
+    """Replace the installed copy; the old one stays usable until the new one is complete."""
+    if EXE_PATH.exists():
+        try:
+            # Windows does not let anyone write to a program that is running.
+            with EXE_PATH.open("r+b"):
+                pass
+        except PermissionError as exc:
+            raise InstallError("ONCA is open. Close it and try again.") from exc
+    fresh = INSTALL_DIR.with_name(f"{INSTALL_DIR.name}.new")
+    previous = INSTALL_DIR.with_name(f"{INSTALL_DIR.name}.old")
+    for leftover in (fresh, previous):
+        if leftover.exists():
+            shutil.rmtree(leftover)
+    fresh.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _unpack(source, fresh, progress)
+        if INSTALL_DIR.exists():
+            _rename(INSTALL_DIR, previous)
+        try:
+            _rename(fresh, INSTALL_DIR)
+        except OSError:
+            if previous.exists():
+                previous.rename(INSTALL_DIR)
+            raise
+    except (OSError, zipfile.BadZipFile, lzma.LZMAError) as exc:
+        shutil.rmtree(fresh, ignore_errors=True)
+        reason = getattr(exc, "strerror", None) or exc
+        raise InstallError(f"ONCA could not be unpacked: {reason}") from exc
+    shutil.rmtree(previous, ignore_errors=True)
+
+
+def install(
+    source: Path = DIST,
+    desktop_shortcut: bool = True,
+    progress: Callable[[float], None] = lambda _done: None,
+) -> None:
+    if not source.exists():
+        raise InstallError(
+            f"Built app not found at {source}\n"
             "Run  .venv\\Scripts\\python.exe tools\\build.py  first."
         )
 
     # 1. Copy files
     step(f"Copying files → {INSTALL_DIR}")
-    if INSTALL_DIR.exists():
-        shutil.rmtree(INSTALL_DIR)
-    shutil.copytree(DIST, INSTALL_DIR)
+    place_files(source, progress)
     print(f"  {sum(1 for _ in INSTALL_DIR.rglob('*'))} files copied")
 
     # 2. Start Menu shortcut
@@ -143,10 +223,11 @@ def install() -> None:
     print(f"  {lnk_start}")
 
     # 3. Desktop shortcut
-    step("Creating Desktop shortcut")
-    lnk_desktop = DESKTOP / f"{APP_NAME}.lnk"
-    make_shortcut(EXE_PATH, lnk_desktop, APP_NAME)
-    print(f"  {lnk_desktop}")
+    if desktop_shortcut:
+        step("Creating Desktop shortcut")
+        lnk_desktop = DESKTOP / f"{APP_NAME}.lnk"
+        make_shortcut(EXE_PATH, lnk_desktop, APP_NAME)
+        print(f"  {lnk_desktop}")
 
     # 4. Registry
     step("Registering with Windows (Add/Remove Programs)")
@@ -216,4 +297,7 @@ if __name__ == "__main__":
     if args.uninstall:
         uninstall()
     else:
-        install()
+        try:
+            install()
+        except InstallError as problem:
+            sys.exit(f"[ERROR] {problem}")
